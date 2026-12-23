@@ -102,6 +102,8 @@ interface EngineState {
   targetStance: Stance;
   smoothLanePos: number;
   smoothHeightPos: number; // 0 = squat, 0.5 = stand, 1.0 = reach/high
+  bodyTilt: number;
+  camSway: number;
   prevLaneForDodge: Lane;
   // Pools
   items: TrackItem[];
@@ -265,22 +267,52 @@ const SoundFX = {
 
 const depthScale = (z: number) => 0.16 + 0.84 * Math.pow(Math.max(0, Math.min(1, 1 - z)), 2.0);
 
-const getTrackMetrics = (width: number, height: number, z: number) => {
-  const horizonY = height * 0.26;
-  const playerFloorY = height * 0.88;
+const getTrackMetrics = (width: number, height: number, z: number, camSway = 0) => {
+  const horizonY = height * 0.27;
+  const playerFloorY = height * 0.89;
   const clampedZ = Math.max(0, Math.min(1, z));
-  const norm = Math.pow(1 - clampedZ, 2.0);
-  const scale = 0.16 + 0.84 * norm;
+  const norm = Math.pow(1 - clampedZ, 2.05);
+  const scale = 0.15 + 0.85 * norm;
   const floorY = horizonY + (playerFloorY - horizonY) * norm;
   const trackHalfW = width * 0.44 * scale;
   const unitH = height * 0.42 * scale;
-  return { floorY, trackHalfW, unitH, scale, horizonY, playerFloorY };
+  // Subtle perspective parallax shift strongest near horizon, anchored at player
+  const centerX = width / 2 + camSway * (1 - norm);
+  return { floorY, trackHalfW, unitH, scale, horizonY, playerFloorY, centerX };
 };
 
-const getLaneCenterX = (width: number, trackHalfW: number, lanePos: number) =>
-  width / 2 + lanePos * (trackHalfW * 0.64);
+const getLaneCenterX = (centerX: number, trackHalfW: number, lanePos: number) =>
+  centerX + lanePos * (trackHalfW * 0.64);
 
-// --- RUNNER CHARACTER SHAPING ---
+// --- HIGH-CRAFT VOLUMETRIC RUNNER SPRITE ---
+
+const drawTaperedLimb = (
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  r1: number,
+  x2: number,
+  y2: number,
+  r2: number,
+  fill: string
+) => {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.5) return;
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x1 + nx * r1, y1 + ny * r1);
+  ctx.lineTo(x2 + nx * r2, y2 + ny * r2);
+  ctx.arc(x2, y2, r2, Math.atan2(ny, nx), Math.atan2(-ny, -nx));
+  ctx.lineTo(x1 - nx * r1, y1 - ny * r1);
+  ctx.arc(x1, y1, r1, Math.atan2(-ny, -nx), Math.atan2(ny, nx));
+  ctx.closePath();
+  ctx.fill();
+};
 
 const drawRunner = (
   ctx: CanvasRenderingContext2D,
@@ -289,189 +321,306 @@ const drawRunner = (
   unitH: number,
   heightPos: number, // 0 = squat, 0.5 = stand, 1.0 = reach/high
   cycle: number,
-  hitFlash: number
+  hitFlash: number,
+  tiltAngle: number
 ) => {
-  const bodyColor = hitFlash > 0 ? '#fda4af' : COLORS.RUNNER_MAIN;
-  const accentColor = hitFlash > 0 ? '#ef4444' : COLORS.RUNNER_ACCENT;
-
-  // Lift runner off the floor smoothly when reaching/boosting high
-  const liftY = heightPos > 0.55 ? (heightPos - 0.55) * unitH * 0.72 : 0;
   const squatFactor = heightPos < 0.45 ? (0.45 - heightPos) / 0.45 : 0; // 0..1
   const reachFactor = heightPos > 0.55 ? (heightPos - 0.55) / 0.45 : 0; // 0..1
+  const liftY = reachFactor * unitH * 0.36;
 
-  // Ground shadow
-  const shadowScale = 1 - reachFactor * 0.35 + squatFactor * 0.18;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  const primarySuit = hitFlash > 0 ? '#fecdd3' : '#f8fafc';
+  const shadedSuit = hitFlash > 0 ? '#fda4af' : '#cbd5e1';
+  const rearLimb = hitFlash > 0 ? '#fb7185' : '#94a3b8';
+  const darkTrim = '#1e293b';
+  const stanceGlow =
+    hitFlash > 0
+      ? '#ef4444'
+      : reachFactor > 0.35
+        ? '#10b981'
+        : squatFactor > 0.35
+          ? '#38bdf8'
+          : '#f59e0b';
+
+  // 1. Soft Ground Contact Shadow & Stance Halo
+  const shadowScale = 1 - reachFactor * 0.34 + squatFactor * 0.2;
+  const shadowGrad = ctx.createRadialGradient(
+    x,
+    floorY + 2,
+    2,
+    x,
+    floorY + 2,
+    unitH * 0.28 * shadowScale
+  );
+  shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.58)');
+  shadowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = shadowGrad;
   ctx.beginPath();
-  ctx.ellipse(x, floorY + 2, unitH * 0.22 * shadowScale, unitH * 0.055 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, floorY + 2, unitH * 0.28 * shadowScale, unitH * 0.075 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  const baseFootY = floorY - liftY;
-  const bodyScale = unitH * 0.012; // ~1px at unitH=83
+  // Subtle floor ring under runner matching active stance
+  ctx.strokeStyle = stanceGlow;
+  ctx.globalAlpha = 0.35 + reachFactor * 0.35 + squatFactor * 0.3;
+  ctx.lineWidth = Math.max(1.5, unitH * 0.022);
+  ctx.beginPath();
+  ctx.ellipse(x, floorY + 1, unitH * 0.21 * shadowScale, unitH * 0.052 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
 
-  // Proportions adapt cleanly with squatFactor & reachFactor
-  const legHeight = unitH * (0.34 - squatFactor * 0.15 + reachFactor * 0.03);
-  const torsoHeight = unitH * (0.28 - squatFactor * 0.05);
-  const hipY = baseFootY - legHeight;
-  const shoulderY = hipY - torsoHeight;
-  const headRadius = unitH * 0.105;
-  const headCenterY = shoulderY - headRadius * 1.25;
+  // Pivot smoothly around ground/foot anchor for dynamic lane-turn banking
+  ctx.save();
+  ctx.translate(x, floorY - liftY);
+  ctx.rotate(tiltAngle);
 
-  const stride = Math.sin(cycle) * unitH * 0.08 * (1 - squatFactor * 0.7);
-  const stanceSpread = unitH * (0.09 + squatFactor * 0.08);
-  const kneeOut = squatFactor * unitH * 0.085;
-
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // Boost / Jump aura ring when in HIGH stance
-  if (reachFactor > 0.25) {
-    ctx.strokeStyle = `rgba(16, 185, 129, ${0.45 * reachFactor})`;
-    ctx.lineWidth = Math.max(2, bodyScale * 3);
+  // Boost Rings beneath boots when leaping in HIGH stance
+  if (reachFactor > 0.2) {
+    ctx.strokeStyle = `rgba(16, 185, 129, ${0.55 * reachFactor})`;
+    ctx.lineWidth = Math.max(2, unitH * 0.028);
     ctx.beginPath();
-    ctx.ellipse(x, baseFootY + 4, unitH * 0.2, unitH * 0.05, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, unitH * 0.04, unitH * 0.19, unitH * 0.048, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(110, 231, 183, ${0.35 * reachFactor})`;
+    ctx.lineWidth = Math.max(1.5, unitH * 0.018);
+    ctx.beginPath();
+    ctx.ellipse(0, unitH * 0.11, unitH * 0.13, unitH * 0.034, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // 1. Legs (Hip -> Knee -> Ankle/Shoe)
-  const legWidth = Math.max(4, unitH * 0.075);
-  ctx.strokeStyle = bodyColor;
-  ctx.lineWidth = legWidth;
+  // Proportions adapt elastically to Squat & Reach
+  const bob = Math.abs(Math.sin(cycle)) * unitH * 0.026 * (1 - squatFactor * 0.8) * (1 - reachFactor * 0.7);
+  const legHeight = unitH * (0.35 - squatFactor * 0.16 + reachFactor * 0.04);
+  const torsoHeight = unitH * (0.28 - squatFactor * 0.045);
+  const hipY = -legHeight - bob;
+  const shoulderY = hipY - torsoHeight;
+  const headRadius = unitH * 0.105;
+  const headCenterY = shoulderY - headRadius * 1.28;
 
-  // Left leg
-  const leftHipX = x - unitH * 0.065;
-  const leftKneeX = x - stanceSpread - kneeOut;
-  const leftKneeY = (hipY + baseFootY) / 2 - stride * 0.4;
-  const leftFootX = x - stanceSpread;
-  const leftFootY = baseFootY - Math.max(0, stride);
+  const strideSin = Math.sin(cycle);
+  const strideCos = Math.cos(cycle);
+  const strideAmp = unitH * 0.085 * (1 - squatFactor * 0.75) * (1 - reachFactor * 0.55);
+  const stanceSpread = unitH * (0.088 + squatFactor * 0.085);
+  const kneeOut = squatFactor * unitH * 0.095;
 
+  const thighR = Math.max(3, unitH * 0.046);
+  const kneeR = Math.max(2.5, unitH * 0.036);
+  const ankleR = Math.max(2, unitH * 0.027);
+  const armUpperR = Math.max(2.5, unitH * 0.036);
+  const armLowerR = Math.max(2, unitH * 0.028);
+
+  const lFootX = -stanceSpread;
+  const lFootY = -Math.max(0, strideSin * strideAmp) - reachFactor * unitH * 0.03;
+  const lKneeX = -stanceSpread - kneeOut;
+  const lKneeY = (hipY + lFootY) * 0.5 - strideSin * strideAmp * 0.35;
+
+  const rFootX = stanceSpread;
+  const rFootY = -Math.max(0, -strideSin * strideAmp) - reachFactor * unitH * 0.03;
+  const rKneeX = stanceSpread + kneeOut;
+  const rKneeY = (hipY + rFootY) * 0.5 + strideSin * strideAmp * 0.35;
+
+  const shoulderHalfW = unitH * 0.14;
+  const hipHalfW = unitH * 0.092;
+
+  // Determine left/right stride depth so rear limbs render behind torso & front limbs in front
+  const leftIsBack = strideSin > 0;
+
+  const drawLeg = (
+    hx: number,
+    kx: number,
+    ky: number,
+    fx: number,
+    fy: number,
+    isBack: boolean
+  ) => {
+    const color = isBack ? rearLimb : primarySuit;
+    drawTaperedLimb(ctx, hx, hipY, thighR, kx, ky, kneeR, color);
+    drawTaperedLimb(ctx, kx, ky, kneeR, fx, fy, ankleR, isBack ? rearLimb : shadedSuit);
+
+    // Knee pad detail
+    ctx.fillStyle = darkTrim;
+    ctx.beginPath();
+    ctx.arc(kx, ky, kneeR * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sculpted Athletic Sneaker
+    const shoeW = unitH * 0.088;
+    const shoeH = unitH * 0.044;
+    ctx.fillStyle = darkTrim;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy - shoeH * 0.2, shoeW, shoeH, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing sole rim
+    ctx.fillStyle = stanceGlow;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy + shoeH * 0.12, shoeW * 0.92, shoeH * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  const drawArm = (side: -1 | 1, isBack: boolean) => {
+    const sX = side * shoulderHalfW * 0.94;
+    const sY = shoulderY + unitH * 0.02;
+    const swing = side * strideCos * unitH * 0.075 * (1 - reachFactor) * (1 - squatFactor);
+
+    const eX =
+      reachFactor > 0.2
+        ? sX + side * unitH * 0.11 * (1 - reachFactor * 0.25)
+        : sX + side * unitH * (0.085 + squatFactor * 0.085);
+    const eY =
+      reachFactor > 0.2
+        ? shoulderY - unitH * 0.14 * (reachFactor * 1.25)
+        : shoulderY + unitH * (0.11 - squatFactor * 0.05) + swing;
+
+    const hX =
+      reachFactor > 0.2
+        ? eX + side * unitH * 0.045
+        : eX - side * unitH * (squatFactor * 0.06);
+    const hY =
+      reachFactor > 0.2
+        ? shoulderY - unitH * 0.34 * reachFactor
+        : eY + unitH * (0.095 - squatFactor * 0.07) + swing * 0.55;
+
+    const color = isBack ? rearLimb : primarySuit;
+    drawTaperedLimb(ctx, sX, sY, armUpperR, eX, eY, armLowerR, color);
+    drawTaperedLimb(ctx, eX, eY, armLowerR, hX, hY, armLowerR * 0.8, isBack ? rearLimb : shadedSuit);
+
+    // Glowing gauntlet / wristband
+    ctx.fillStyle = stanceGlow;
+    ctx.beginPath();
+    ctx.arc(hX, hY, armLowerR * 1.15, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  // 2. Flowing Energy Scarf / Motion Ribbon behind torso
+  const scarfWave = Math.sin(cycle * 0.85) * unitH * 0.045;
+  ctx.fillStyle = stanceGlow;
   ctx.beginPath();
-  ctx.moveTo(leftHipX, hipY);
-  ctx.lineTo(leftKneeX, leftKneeY);
-  ctx.lineTo(leftFootX, leftFootY);
-  ctx.stroke();
-
-  // Right leg
-  const rightHipX = x + unitH * 0.065;
-  const rightKneeX = x + stanceSpread + kneeOut;
-  const rightKneeY = (hipY + baseFootY) / 2 + stride * 0.4;
-  const rightFootX = x + stanceSpread;
-  const rightFootY = baseFootY - Math.max(0, -stride);
-
-  ctx.beginPath();
-  ctx.moveTo(rightHipX, hipY);
-  ctx.lineTo(rightKneeX, rightKneeY);
-  ctx.lineTo(rightFootX, rightFootY);
-  ctx.stroke();
-
-  // Sneakers
-  ctx.fillStyle = accentColor;
-  ctx.beginPath();
-  ctx.ellipse(leftFootX, leftFootY, legWidth * 0.72, legWidth * 0.42, 0, 0, Math.PI * 2);
-  ctx.ellipse(rightFootX, rightFootY, legWidth * 0.72, legWidth * 0.42, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 2. Sculpted Athletic Torso (Shoulders -> Waist/Hips)
-  const shoulderHalfW = unitH * 0.135;
-  const hipHalfW = unitH * 0.09;
-  ctx.fillStyle = bodyColor;
-  ctx.beginPath();
-  ctx.moveTo(x - shoulderHalfW, shoulderY);
-  ctx.lineTo(x + shoulderHalfW, shoulderY);
-  ctx.lineTo(x + hipHalfW, hipY + 2);
-  ctx.lineTo(x - hipHalfW, hipY + 2);
-  ctx.closePath();
-  ctx.fill();
-
-  // Jersey chest stripe / core accent
-  ctx.fillStyle = accentColor;
-  ctx.beginPath();
-  ctx.moveTo(x - shoulderHalfW * 0.5, shoulderY + torsoHeight * 0.2);
-  ctx.lineTo(x + shoulderHalfW * 0.5, shoulderY + torsoHeight * 0.2);
-  ctx.lineTo(x + hipHalfW * 0.45, shoulderY + torsoHeight * 0.65);
-  ctx.lineTo(x - hipHalfW * 0.45, shoulderY + torsoHeight * 0.65);
-  ctx.closePath();
-  ctx.fill();
-
-  // 3. Articulated Arms (mirroring Squat balance, Running swing, or Overhead V-Reach!)
-  const armWidth = Math.max(3.5, unitH * 0.058);
-  ctx.strokeStyle = bodyColor;
-  ctx.lineWidth = armWidth;
-
-  const armReachAngle = reachFactor * 1.35; // Arms sweep high overhead when reachFactor -> 1
-  const armSwing = Math.cos(cycle) * unitH * 0.07 * (1 - reachFactor) * (1 - squatFactor);
-
-  // Left arm
-  const lShoulderX = x - shoulderHalfW;
-  const lElbowX =
-    reachFactor > 0.2
-      ? lShoulderX - unitH * 0.12 * (1 - reachFactor * 0.3)
-      : lShoulderX - unitH * (0.09 + squatFactor * 0.08);
-  const lElbowY =
-    reachFactor > 0.2
-      ? shoulderY - unitH * 0.14 * armReachAngle
-      : shoulderY + unitH * (0.11 - squatFactor * 0.04) + armSwing;
-  const lHandX =
-    reachFactor > 0.2
-      ? lElbowX - unitH * 0.04
-      : lElbowX + unitH * (squatFactor * 0.06);
-  const lHandY =
-    reachFactor > 0.2
-      ? shoulderY - unitH * 0.32 * reachFactor
-      : lElbowY + unitH * (0.09 - squatFactor * 0.08) + armSwing * 0.5;
-
-  ctx.beginPath();
-  ctx.moveTo(lShoulderX, shoulderY + 2);
-  ctx.lineTo(lElbowX, lElbowY);
-  ctx.lineTo(lHandX, lHandY);
-  ctx.stroke();
-
-  // Right arm
-  const rShoulderX = x + shoulderHalfW;
-  const rElbowX =
-    reachFactor > 0.2
-      ? rShoulderX + unitH * 0.12 * (1 - reachFactor * 0.3)
-      : rShoulderX + unitH * (0.09 + squatFactor * 0.08);
-  const rElbowY =
-    reachFactor > 0.2
-      ? shoulderY - unitH * 0.14 * armReachAngle
-      : shoulderY + unitH * (0.11 - squatFactor * 0.04) - armSwing;
-  const rHandX =
-    reachFactor > 0.2
-      ? rElbowX + unitH * 0.04
-      : rElbowX - unitH * (squatFactor * 0.06);
-  const rHandY =
-    reachFactor > 0.2
-      ? shoulderY - unitH * 0.32 * reachFactor
-      : rElbowY + unitH * (0.09 - squatFactor * 0.08) - armSwing * 0.5;
-
-  ctx.beginPath();
-  ctx.moveTo(rShoulderX, shoulderY + 2);
-  ctx.lineTo(rElbowX, rElbowY);
-  ctx.lineTo(rHandX, rHandY);
-  ctx.stroke();
-
-  // Wrist bands
-  ctx.fillStyle = accentColor;
-  ctx.beginPath();
-  ctx.arc(lHandX, lHandY, armWidth * 0.6, 0, Math.PI * 2);
-  ctx.arc(rHandX, rHandY, armWidth * 0.6, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 4. Head & Athletic Visor/Headband
-  ctx.fillStyle = bodyColor;
-  ctx.beginPath();
-  ctx.arc(x, headCenterY, headRadius, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Headband
-  ctx.fillStyle = accentColor;
-  ctx.fillRect(
-    x - headRadius * 0.92,
-    headCenterY - headRadius * 0.38,
-    headRadius * 1.84,
-    Math.max(2.5, headRadius * 0.28)
+  ctx.moveTo(-unitH * 0.05, shoulderY + 2);
+  ctx.quadraticCurveTo(
+    -unitH * 0.17,
+    shoulderY - unitH * 0.05 + scarfWave,
+    -unitH * 0.25,
+    shoulderY + unitH * 0.04 + scarfWave * 1.4
   );
+  ctx.quadraticCurveTo(
+    -unitH * 0.15,
+    shoulderY + unitH * 0.07 + scarfWave * 0.6,
+    -unitH * 0.03,
+    shoulderY + unitH * 0.06
+  );
+  ctx.closePath();
+  ctx.fill();
+
+  // 3. Back Arm & Back Leg
+  drawArm(leftIsBack ? -1 : 1, true);
+  if (leftIsBack) {
+    drawLeg(-unitH * 0.065, lKneeX, lKneeY, lFootX, lFootY, true);
+  } else {
+    drawLeg(unitH * 0.065, rKneeX, rKneeY, rFootX, rFootY, true);
+  }
+
+  // 4. Sculpted Shaded Torso & Core Vest
+  const torsoGrad = ctx.createLinearGradient(-shoulderHalfW, shoulderY, shoulderHalfW, hipY);
+  torsoGrad.addColorStop(0, primarySuit);
+  torsoGrad.addColorStop(1, shadedSuit);
+
+  ctx.fillStyle = torsoGrad;
+  ctx.beginPath();
+  ctx.moveTo(-shoulderHalfW, shoulderY + unitH * 0.02);
+  ctx.quadraticCurveTo(0, shoulderY - unitH * 0.02, shoulderHalfW, shoulderY + unitH * 0.02);
+  ctx.lineTo(hipHalfW, hipY + 2);
+  ctx.quadraticCurveTo(0, hipY + unitH * 0.04, -hipHalfW, hipY + 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner athletic vest armor
+  ctx.fillStyle = darkTrim;
+  ctx.beginPath();
+  ctx.moveTo(-shoulderHalfW * 0.62, shoulderY + torsoHeight * 0.12);
+  ctx.lineTo(shoulderHalfW * 0.62, shoulderY + torsoHeight * 0.12);
+  ctx.lineTo(hipHalfW * 0.65, hipY - torsoHeight * 0.08);
+  ctx.lineTo(-hipHalfW * 0.65, hipY - torsoHeight * 0.08);
+  ctx.closePath();
+  ctx.fill();
+
+  // Glowing Core Emblem
+  ctx.fillStyle = stanceGlow;
+  ctx.beginPath();
+  ctx.moveTo(0, shoulderY + torsoHeight * 0.25);
+  ctx.lineTo(shoulderHalfW * 0.28, shoulderY + torsoHeight * 0.45);
+  ctx.lineTo(0, shoulderY + torsoHeight * 0.65);
+  ctx.lineTo(-shoulderHalfW * 0.28, shoulderY + torsoHeight * 0.45);
+  ctx.closePath();
+  ctx.fill();
+
+  // Shoulder pauldrons
+  ctx.fillStyle = primarySuit;
+  ctx.beginPath();
+  ctx.arc(-shoulderHalfW * 0.85, shoulderY + unitH * 0.03, armUpperR * 1.2, 0, Math.PI * 2);
+  ctx.arc(shoulderHalfW * 0.85, shoulderY + unitH * 0.03, armUpperR * 1.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 5. Front Leg & Front Arm
+  if (leftIsBack) {
+    drawLeg(unitH * 0.065, rKneeX, rKneeY, rFootX, rFootY, false);
+  } else {
+    drawLeg(-unitH * 0.065, lKneeX, lKneeY, lFootX, lFootY, false);
+  }
+  drawArm(leftIsBack ? 1 : -1, false);
+
+  // 6. Neck, Aerodynamic Helmet & Reflective Visor
+  drawTaperedLimb(ctx, 0, shoulderY, unitH * 0.04, 0, headCenterY + headRadius * 0.6, unitH * 0.032, shadedSuit);
+
+  const headGrad = ctx.createRadialGradient(
+    -headRadius * 0.3,
+    headCenterY - headRadius * 0.3,
+    headRadius * 0.15,
+    0,
+    headCenterY,
+    headRadius
+  );
+  headGrad.addColorStop(0, primarySuit);
+  headGrad.addColorStop(1, shadedSuit);
+  ctx.fillStyle = headGrad;
+  ctx.beginPath();
+  ctx.arc(0, headCenterY, headRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sleek wrap-around athletic visor
+  const visorGrad = ctx.createLinearGradient(-headRadius, headCenterY, headRadius, headCenterY);
+  visorGrad.addColorStop(0, '#0f172a');
+  visorGrad.addColorStop(0.5, '#1e293b');
+  visorGrad.addColorStop(1, '#334155');
+  ctx.fillStyle = visorGrad;
+  ctx.beginPath();
+  ctx.roundRect(
+    -headRadius * 0.86,
+    headCenterY - headRadius * 0.34,
+    headRadius * 1.72,
+    headRadius * 0.56,
+    headRadius * 0.25
+  );
+  ctx.fill();
+
+  // Visor reflection sheen & glowing trim
+  ctx.strokeStyle = stanceGlow;
+  ctx.lineWidth = Math.max(1.2, unitH * 0.016);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.beginPath();
+  ctx.ellipse(
+    -headRadius * 0.35,
+    headCenterY - headRadius * 0.14,
+    headRadius * 0.34,
+    headRadius * 0.1,
+    -0.25,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+
+  ctx.restore();
 };
 
 // --- CAMERA POSE & HAND SKELETON SHAPING ---
@@ -805,6 +954,8 @@ const ExerciseGame: React.FC = () => {
     targetStance: 'mid',
     smoothLanePos: 0,
     smoothHeightPos: 0.5,
+    bodyTilt: 0,
+    camSway: 0,
     prevLaneForDodge: 0,
     items: Array.from({ length: 28 }, () => ({
       active: false,
@@ -1008,77 +1159,134 @@ const ExerciseGame: React.FC = () => {
     engine.spawnTimer = Math.max(1.15, 1.8 - engine.speed * 0.65);
   };
 
-  // --- CANVAS RENDERER ---
+  // --- HIGH-CRAFT 3D PERSPECTIVE ARENA RENDERER ---
 
   const renderArena = useCallback((ctx: CanvasRenderingContext2D, engine: EngineState) => {
     const { width, height } = engine.world;
     const verticalOnly = controlModeRef.current === 'vertical';
+    const sway = engine.camSway;
 
-    // 1. Sky & Horizon Gradient
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, height * 0.35);
-    skyGrad.addColorStop(0, COLORS.BG_SKY_TOP);
-    skyGrad.addColorStop(1, COLORS.BG_SKY_BOTTOM);
+    const horizon = getTrackMetrics(width, height, 1.0, sway);
+    const playerMetrics = getTrackMetrics(width, height, 0.0, sway);
+
+    // 1. Twilight Atmospheric Sky & Horizon Glow
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, horizon.horizonY + 24);
+    skyGrad.addColorStop(0, '#050814');
+    skyGrad.addColorStop(0.55, '#131d3a');
+    skyGrad.addColorStop(1, '#312547');
     ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, width, horizon.horizonY + 12);
 
-    // Subtle geometric horizon glow
-    const horizon = getTrackMetrics(width, height, 1.0);
-    const playerMetrics = getTrackMetrics(width, height, 0.0);
-
-    // 2. Ground Backdrop outside track
-    ctx.fillStyle = '#09090b';
-    ctx.fillRect(0, horizon.horizonY, width, height - horizon.horizonY);
-
-    // 3. Perspective Track Trapezoid
-    ctx.beginPath();
-    ctx.moveTo(width / 2 - horizon.trackHalfW, horizon.horizonY);
-    ctx.lineTo(width / 2 + horizon.trackHalfW, horizon.horizonY);
-    ctx.lineTo(width / 2 + playerMetrics.trackHalfW, playerMetrics.playerFloorY);
-    ctx.lineTo(width / 2 - playerMetrics.trackHalfW, playerMetrics.playerFloorY);
-    ctx.closePath();
-    ctx.fillStyle = COLORS.TRACK_SURFACE;
-    ctx.fill();
-
-    // Track side rails
-    ctx.strokeStyle = COLORS.TRACK_BORDER;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(width / 2 - horizon.trackHalfW, horizon.horizonY);
-    ctx.lineTo(width / 2 - playerMetrics.trackHalfW, playerMetrics.playerFloorY);
-    ctx.moveTo(width / 2 + horizon.trackHalfW, horizon.horizonY);
-    ctx.lineTo(width / 2 + playerMetrics.trackHalfW, playerMetrics.playerFloorY);
-    ctx.stroke();
-
-    // 4. Lane Dividers & Moving Depth Grid Ribs
-    ctx.strokeStyle = COLORS.LANE_LINE;
-    ctx.lineWidth = 1.5;
-    if (!verticalOnly) {
-      [-0.32, 0.32].forEach((offsetRatio) => {
-        ctx.beginPath();
-        ctx.moveTo(width / 2 + horizon.trackHalfW * offsetRatio, horizon.horizonY);
-        ctx.lineTo(width / 2 + playerMetrics.trackHalfW * offsetRatio, playerMetrics.playerFloorY);
-        ctx.stroke();
-      });
+    // Crisp distant stars
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+    for (let s = 0; s < 18; s++) {
+      const sx = ((s * 97 + 41) % 100) * 0.01 * width;
+      const sy = ((s * 53 + 17) % 80) * 0.01 * horizon.horizonY;
+      const sr = (s % 3 === 0 ? 1.5 : 1);
+      ctx.fillRect(sx, sy, sr, sr);
     }
 
-    for (let i = 0; i < 8; i++) {
-      const z = ((i / 8) - (engine.trackOffset % 0.125) + 1) % 1;
-      const m = getTrackMetrics(width, height, z);
+    // Glowing Horizon Sun / Portal Disc centered on vanishing point
+    const sunX = horizon.centerX;
+    const sunY = horizon.horizonY - height * 0.015;
+    const sunR = Math.min(width, height) * 0.14;
+    const sunBloom = ctx.createRadialGradient(sunX, sunY, sunR * 0.15, sunX, sunY, sunR * 2.2);
+    sunBloom.addColorStop(0, 'rgba(251, 191, 36, 0.55)');
+    sunBloom.addColorStop(0.45, 'rgba(245, 158, 11, 0.18)');
+    sunBloom.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = sunBloom;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    const sunDisc = ctx.createLinearGradient(0, sunY - sunR, 0, sunY + sunR * 0.6);
+    sunDisc.addColorStop(0, '#fde68a');
+    sunDisc.addColorStop(1, '#f97316');
+    ctx.fillStyle = sunDisc;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 0.62, Math.PI, 0);
+    ctx.fill();
+
+    // Distant Layered Canyon / Skyline Silhouette along Horizon
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.moveTo(0, horizon.horizonY);
+    const peaks = [0, 0.08, 0.15, 0.24, 0.34, 0.44, 0.56, 0.66, 0.77, 0.87, 0.94, 1.0];
+    const peakH = [0.06, 0.12, 0.05, 0.14, 0.07, 0.03, 0.03, 0.08, 0.15, 0.06, 0.11, 0.05];
+    for (let i = 0; i < peaks.length; i++) {
+      ctx.lineTo(peaks[i] * width + sway * 0.3, horizon.horizonY - peakH[i] * height * 0.45);
+    }
+    ctx.lineTo(width, horizon.horizonY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. Ground Backdrop & Subtle Perspective Landscape Grid
+    const groundGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, height);
+    groundGrad.addColorStop(0, '#111827');
+    groundGrad.addColorStop(1, '#070a12');
+    ctx.fillStyle = groundGrad;
+    ctx.fillRect(0, horizon.horizonY, width, height - horizon.horizonY);
+
+    // Subtle flanking desert/cyber rays radiating from horizon
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.08)';
+    ctx.lineWidth = 1;
+    [-1.8, -1.35, 1.35, 1.8].forEach((mult) => {
       ctx.beginPath();
-      ctx.moveTo(width / 2 - m.trackHalfW, m.floorY);
-      ctx.lineTo(width / 2 + m.trackHalfW, m.floorY);
-      ctx.strokeStyle = `rgba(255, 255, 255, ${0.04 + (1 - z) * 0.12})`;
+      ctx.moveTo(horizon.centerX + horizon.trackHalfW * mult, horizon.horizonY);
+      ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * mult, playerMetrics.playerFloorY);
+      ctx.stroke();
+    });
+
+    // 3. Reflective Perspective Track Surface
+    const trackGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, playerMetrics.playerFloorY);
+    trackGrad.addColorStop(0, '#1e293b');
+    trackGrad.addColorStop(0.25, '#18181b');
+    trackGrad.addColorStop(1, '#0f172a');
+
+    ctx.beginPath();
+    ctx.moveTo(horizon.centerX - horizon.trackHalfW, horizon.horizonY);
+    ctx.lineTo(horizon.centerX + horizon.trackHalfW, horizon.horizonY);
+    ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW, playerMetrics.playerFloorY);
+    ctx.lineTo(playerMetrics.centerX - playerMetrics.trackHalfW, playerMetrics.playerFloorY);
+    ctx.closePath();
+    ctx.fillStyle = trackGrad;
+    ctx.fill();
+
+    // Warm horizon reflection strip down track center
+    const sheenGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, height * 0.65);
+    sheenGrad.addColorStop(0, 'rgba(251, 191, 36, 0.16)');
+    sheenGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = sheenGrad;
+    ctx.beginPath();
+    ctx.moveTo(horizon.centerX - horizon.trackHalfW * 0.55, horizon.horizonY);
+    ctx.lineTo(horizon.centerX + horizon.trackHalfW * 0.55, horizon.horizonY);
+    ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * 0.28, height * 0.65);
+    ctx.lineTo(playerMetrics.centerX - playerMetrics.trackHalfW * 0.28, height * 0.65);
+    ctx.closePath();
+    ctx.fill();
+
+    // 4. Scrolling Track Ribs & Speed Chevrons
+    for (let i = 0; i < 9; i++) {
+      const z = ((i / 9) - (engine.trackOffset % (1 / 9)) + 1) % 1;
+      const m = getTrackMetrics(width, height, z, sway);
+      ctx.beginPath();
+      ctx.moveTo(m.centerX - m.trackHalfW, m.floorY);
+      ctx.lineTo(m.centerX + m.trackHalfW, m.floorY);
+      ctx.strokeStyle = `rgba(148, 163, 184, ${0.04 + (1 - z) * 0.14})`;
+      ctx.lineWidth = 1 + (1 - z) * 1;
       ctx.stroke();
     }
 
-    // Active Lane Highlight Strip
+    // Active Lane Spotlight Strip
     if (!verticalOnly) {
-      const activeLane = engine.targetLane;
-      const lTopX = getLaneCenterX(width, horizon.trackHalfW, activeLane);
-      const lBotX = getLaneCenterX(width, playerMetrics.trackHalfW, activeLane);
+      const lTopX = getLaneCenterX(horizon.centerX, horizon.trackHalfW, engine.smoothLanePos);
+      const lBotX = getLaneCenterX(playerMetrics.centerX, playerMetrics.trackHalfW, engine.smoothLanePos);
       const topHalf = horizon.trackHalfW * 0.28;
       const botHalf = playerMetrics.trackHalfW * 0.28;
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+      const laneGlow = ctx.createLinearGradient(0, horizon.horizonY, 0, playerMetrics.playerFloorY);
+      laneGlow.addColorStop(0, 'rgba(245, 158, 11, 0.02)');
+      laneGlow.addColorStop(1, 'rgba(245, 158, 11, 0.16)');
+      ctx.fillStyle = laneGlow;
       ctx.beginPath();
       ctx.moveTo(lTopX - topHalf, horizon.horizonY);
       ctx.lineTo(lTopX + topHalf, horizon.horizonY);
@@ -1088,114 +1296,248 @@ const ExerciseGame: React.FC = () => {
       ctx.fill();
     }
 
-    // 5. Sort & Render Incoming Items Back-to-Front (highest z first)
+    // Recessed Lane Dividers
+    if (!verticalOnly) {
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.lineWidth = 1.5;
+      [-0.32, 0.32].forEach((offsetRatio) => {
+        ctx.beginPath();
+        ctx.moveTo(horizon.centerX + horizon.trackHalfW * offsetRatio, horizon.horizonY);
+        ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * offsetRatio, playerMetrics.playerFloorY);
+        ctx.stroke();
+      });
+    }
+
+    // Glowing Beveled Side Guardrails
+    ctx.lineCap = 'round';
+    [-1, 1].forEach((side) => {
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.38)';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(horizon.centerX + side * horizon.trackHalfW, horizon.horizonY);
+      ctx.lineTo(playerMetrics.centerX + side * playerMetrics.trackHalfW, playerMetrics.playerFloorY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    });
+
+    // 5. Sort & Render 3D Beveled Obstacles & Faceted Collectibles Back-to-Front
     const activeItems = engine.items.filter((it) => it.active).sort((a, b) => b.z - a.z);
 
     for (let i = 0; i < activeItems.length; i++) {
       const item = activeItems[i];
-      const m = getTrackMetrics(width, height, item.z);
-      const cx = getLaneCenterX(width, m.trackHalfW, item.lane);
+      const m = getTrackMetrics(width, height, item.z, sway);
+      const cx = getLaneCenterX(m.centerX, m.trackHalfW, item.lane);
       const laneW = m.trackHalfW * 0.56;
-      const alpha = Math.min(1, (1 - item.z) * 4.5 + 0.15);
+      const alpha = Math.min(1, (1 - item.z) * 4.5 + 0.18);
 
       ctx.save();
       ctx.globalAlpha = alpha;
 
-      // Ground depth shadow marker so user always reads lane & depth accurately
-      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      // Ground depth shadow marker
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
       ctx.beginPath();
-      ctx.ellipse(cx, m.floorY, laneW * 0.34, Math.max(2, m.unitH * 0.045), 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, m.floorY, laneW * 0.36, Math.max(2, m.unitH * 0.048), 0, 0, Math.PI * 2);
       ctx.fill();
 
       if (item.kind === 'gate-squat') {
-        // Overhead beam leaving open space underneath for Squatting!
         const beamTop = m.floorY - m.unitH * 0.96;
         const beamBottom = m.floorY - m.unitH * 0.44;
         const beamH = beamBottom - beamTop;
+        const beamX = cx - laneW * 0.47;
+        const beamW = laneW * 0.94;
+        const postW = laneW * 0.085;
 
-        // Side posts
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(cx - laneW * 0.46, beamTop, laneW * 0.08, m.floorY - beamTop);
-        ctx.fillRect(cx + laneW * 0.38, beamTop, laneW * 0.08, m.floorY - beamTop);
+        // Safe squat clearance zone floor tint
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+        ctx.fillRect(beamX + postW, beamBottom, beamW - postW * 2, m.floorY - beamBottom);
 
-        // Top warning beam
-        ctx.fillStyle = COLORS.GATE_SQUAT;
-        ctx.fillRect(cx - laneW * 0.46, beamTop, laneW * 0.92, beamH);
+        // Brushed steel gantry pillars
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(beamX, beamTop, postW, m.floorY - beamTop);
+        ctx.fillRect(beamX + beamW - postW, beamTop, postW, m.floorY - beamTop);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(beamX, beamTop, postW * 0.35, m.floorY - beamTop);
+        ctx.fillRect(beamX + beamW - postW, beamTop, postW * 0.35, m.floorY - beamTop);
+
+        // Holographic amber overhead barrier with subtle gradient + caution stripes
+        const beamGrad = ctx.createLinearGradient(0, beamTop, 0, beamBottom);
+        beamGrad.addColorStop(0, '#fbbf24');
+        beamGrad.addColorStop(1, '#d97706');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.roundRect(beamX, beamTop, beamW, beamH, Math.max(2, m.scale * 5));
+        ctx.fill();
+
+        // Subtle diagonal hazard bars clipped inside beam
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(beamX, beamTop, beamW, beamH, Math.max(2, m.scale * 5));
+        ctx.clip();
+        ctx.fillStyle = 'rgba(24, 24, 27, 0.22)';
+        const stripeW = beamW * 0.12;
+        for (let sx = -beamH; sx < beamW + beamH; sx += stripeW * 2) {
+          ctx.beginPath();
+          ctx.moveTo(beamX + sx, beamBottom);
+          ctx.lineTo(beamX + sx + stripeW, beamBottom);
+          ctx.lineTo(beamX + sx + stripeW + beamH * 0.6, beamTop);
+          ctx.lineTo(beamX + sx + beamH * 0.6, beamTop);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
         ctx.strokeStyle = '#fef3c7';
         ctx.lineWidth = Math.max(1, m.scale * 2);
-        ctx.strokeRect(cx - laneW * 0.46, beamTop, laneW * 0.92, beamH);
+        ctx.beginPath();
+        ctx.roundRect(beamX, beamTop, beamW, beamH, Math.max(2, m.scale * 5));
+        ctx.stroke();
 
-        if (m.scale > 0.35) {
+        if (m.scale > 0.32) {
           ctx.fillStyle = '#18181b';
-          ctx.font = `bold ${Math.max(9, Math.round(m.unitH * 0.14))}px "DM Sans", sans-serif`;
+          ctx.font = `800 ${Math.max(9, Math.round(m.unitH * 0.14))}px "DM Sans", sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('↓ SQUAT', cx, beamTop + beamH / 2);
         }
       } else if (item.kind === 'hurdle-high') {
-        // Ground hurdle leaving open air above for Overhead Reach / Jump!
-        const hurdleH = m.unitH * 0.35;
+        const hurdleH = m.unitH * 0.36;
         const hurdleTop = m.floorY - hurdleH;
+        const hX = cx - laneW * 0.45;
+        const hW = laneW * 0.9;
+        const bevelDepth = Math.max(2, hurdleH * 0.18);
 
-        ctx.fillStyle = COLORS.HURDLE_HIGH;
-        ctx.fillRect(cx - laneW * 0.44, hurdleTop, laneW * 0.88, hurdleH);
-        ctx.strokeStyle = '#ffe4e6';
-        ctx.lineWidth = Math.max(1, m.scale * 2);
-        ctx.strokeRect(cx - laneW * 0.44, hurdleTop, laneW * 0.88, hurdleH);
+        // 3D Top Bevel Face
+        ctx.fillStyle = '#fb7185';
+        ctx.beginPath();
+        ctx.moveTo(hX, hurdleTop);
+        ctx.lineTo(hX + hW, hurdleTop);
+        ctx.lineTo(hX + hW * 0.94, hurdleTop - bevelDepth);
+        ctx.lineTo(hX + hW * 0.06, hurdleTop - bevelDepth);
+        ctx.closePath();
+        ctx.fill();
 
-        if (m.scale > 0.35) {
+        // Main Coral Energy Body
+        const hGrad = ctx.createLinearGradient(0, hurdleTop, 0, m.floorY);
+        hGrad.addColorStop(0, '#f43f5e');
+        hGrad.addColorStop(1, '#9f1239');
+        ctx.fillStyle = hGrad;
+        ctx.fillRect(hX, hurdleTop, hW, hurdleH);
+
+        // Top Neon Rail
+        ctx.fillStyle = '#ffe4e6';
+        ctx.fillRect(hX, hurdleTop, hW, Math.max(2, m.scale * 3.5));
+
+        if (m.scale > 0.32) {
           ctx.fillStyle = '#ffffff';
-          ctx.font = `bold ${Math.max(9, Math.round(m.unitH * 0.135))}px "DM Sans", sans-serif`;
+          ctx.font = `800 ${Math.max(9, Math.round(m.unitH * 0.135))}px "DM Sans", sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText('↑ REACH', cx, hurdleTop + hurdleH / 2);
+          ctx.fillText('↑ REACH', cx, hurdleTop + hurdleH * 0.54);
         }
       } else if (item.kind === 'pillar') {
-        const pillarH = m.unitH * 0.95;
+        const pillarH = m.unitH * 0.96;
         const pillarTop = m.floorY - pillarH;
-        ctx.fillStyle = COLORS.PILLAR;
-        ctx.fillRect(cx - laneW * 0.38, pillarTop, laneW * 0.76, pillarH);
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = Math.max(1, m.scale * 2);
-        ctx.strokeRect(cx - laneW * 0.38, pillarTop, laneW * 0.76, pillarH);
+        const pW = laneW * 0.74;
+        const pX = cx - pW / 2;
+        const sideW = pW * 0.18;
 
-        // Diagonal hazard bars
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(cx - laneW * 0.28, pillarTop + pillarH * 0.15, laneW * 0.56, pillarH * 0.14);
-        ctx.fillRect(cx - laneW * 0.28, pillarTop + pillarH * 0.5, laneW * 0.56, pillarH * 0.14);
+        // 3D Inner Side Face pointing toward track center
+        if (item.lane !== 0) {
+          ctx.fillStyle = '#1e293b';
+          const sideX = item.lane === -1 ? pX + pW : pX - sideW;
+          ctx.fillRect(sideX, pillarTop + sideW * 0.3, sideW, pillarH - sideW * 0.3);
+        }
+
+        // Front Metallic Monolith Gradient
+        const pGrad = ctx.createLinearGradient(pX, pillarTop, pX + pW, m.floorY);
+        pGrad.addColorStop(0, '#64748b');
+        pGrad.addColorStop(0.5, '#475569');
+        pGrad.addColorStop(1, '#334155');
+        ctx.fillStyle = pGrad;
+        ctx.fillRect(pX, pillarTop, pW, pillarH);
+
+        // Recessed Dark Visor Stripes & Side Highlight
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(pX + pW * 0.14, pillarTop + pillarH * 0.18, pW * 0.72, pillarH * 0.11);
+        ctx.fillRect(pX + pW * 0.14, pillarTop + pillarH * 0.52, pW * 0.72, pillarH * 0.11);
+
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.24)';
+        ctx.fillRect(pX, pillarTop, Math.max(1.5, pW * 0.08), pillarH);
+
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = Math.max(1, m.scale * 1.8);
+        ctx.strokeRect(pX, pillarTop, pW, pillarH);
       } else if (item.kind === 'gem' || item.kind === 'shield') {
         const heightOffset =
           item.heightZone === 'high'
-            ? m.unitH * 0.78
+            ? m.unitH * 0.80
             : item.heightZone === 'low'
-              ? m.unitH * 0.20
+              ? m.unitH * 0.22
               : m.unitH * 0.48;
-        const cy = m.floorY - heightOffset + Math.sin(item.pulsePhase) * m.unitH * 0.03;
-        const r = Math.max(5, m.unitH * 0.12);
+        const cy = m.floorY - heightOffset + Math.sin(item.pulsePhase) * m.unitH * 0.035;
+        const r = Math.max(6, m.unitH * 0.13);
 
         if (item.kind === 'gem') {
-          ctx.fillStyle = COLORS.GEM;
+          // Outer soft emerald glow
+          const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.9);
+          glow.addColorStop(0, 'rgba(16, 185, 129, 0.45)');
+          glow.addColorStop(1, 'rgba(16, 185, 129, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Faceted 3D Diamond Prism
+          const spinW = r * (0.65 + 0.25 * Math.abs(Math.cos(item.pulsePhase * 0.7)));
+          ctx.fillStyle = '#34d399';
           ctx.beginPath();
           ctx.moveTo(cx, cy - r);
-          ctx.lineTo(cx + r * 0.85, cy);
           ctx.lineTo(cx, cy + r);
-          ctx.lineTo(cx - r * 0.85, cy);
+          ctx.lineTo(cx - spinW, cy);
           ctx.closePath();
           ctx.fill();
-          ctx.strokeStyle = '#a7f3d0';
-          ctx.lineWidth = Math.max(1, m.scale * 2);
-          ctx.stroke();
-        } else {
-          ctx.fillStyle = COLORS.SHIELD;
+
+          ctx.fillStyle = '#059669';
           ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.moveTo(cx, cy - r);
+          ctx.lineTo(cx + spinW, cy);
+          ctx.lineTo(cx, cy + r);
+          ctx.closePath();
+          ctx.fill();
+
+          // Bright center facet highlight
+          ctx.fillStyle = '#d1fae5';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - r * 0.55);
+          ctx.lineTo(cx + spinW * 0.35, cy);
+          ctx.lineTo(cx, cy + r * 0.45);
+          ctx.lineTo(cx - spinW * 0.35, cy);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          // Energy Shield Orb with Orbital Ring
+          const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 2);
+          glow.addColorStop(0, 'rgba(56, 189, 248, 0.5)');
+          glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r * 2, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#0ea5e9';
+          ctx.beginPath();
+          ctx.arc(cx, cy, r * 0.92, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#e0f2fe';
-          ctx.lineWidth = Math.max(1.5, m.scale * 2.5);
+          ctx.lineWidth = Math.max(1.5, m.scale * 2.2);
           ctx.stroke();
-          if (m.scale > 0.35) {
-            ctx.fillStyle = '#0f172a';
-            ctx.font = `bold ${Math.max(9, Math.round(r * 1.1))}px "DM Sans", sans-serif`;
+
+          if (m.scale > 0.32) {
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `800 ${Math.max(10, Math.round(r * 1.15))}px "DM Sans", sans-serif`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText('+', cx, cy + 0.5);
@@ -1206,9 +1548,9 @@ const ExerciseGame: React.FC = () => {
       ctx.restore();
     }
 
-    // 6. Foreground Articulated Runner (at z = 0.08)
-    const runnerMetrics = getTrackMetrics(width, height, 0.08);
-    const runnerX = getLaneCenterX(width, runnerMetrics.trackHalfW, engine.smoothLanePos);
+    // 6. Foreground Articulated Volumetric Runner (at z = 0.08)
+    const runnerMetrics = getTrackMetrics(width, height, 0.08, sway);
+    const runnerX = getLaneCenterX(runnerMetrics.centerX, runnerMetrics.trackHalfW, engine.smoothLanePos);
     drawRunner(
       ctx,
       runnerX,
@@ -1216,7 +1558,8 @@ const ExerciseGame: React.FC = () => {
       runnerMetrics.unitH,
       engine.smoothHeightPos,
       engine.runnerCycle,
-      engine.hitFlash
+      engine.hitFlash,
+      engine.bodyTilt
     );
 
     // 7. Particles
@@ -1232,31 +1575,53 @@ const ExerciseGame: React.FC = () => {
       ctx.restore();
     }
 
-    // 8. Floating Action Callouts
+    // 8. Speed Wind Lines when Combo >= 2
+    if (engine.running && engine.combo >= 2) {
+      ctx.strokeStyle = `rgba(226, 232, 240, ${Math.min(0.28, engine.combo * 0.06)})`;
+      ctx.lineWidth = 1.5;
+      for (let w = 0; w < 6; w++) {
+        const progress = ((engine.trackOffset * 3.5 + w * 0.17) % 1);
+        const side = w % 2 === 0 ? 1 : -1;
+        const wx = width / 2 + side * width * (0.36 + (w % 3) * 0.06);
+        const wy = horizon.horizonY + progress * (height - horizon.horizonY);
+        ctx.beginPath();
+        ctx.moveTo(wx, wy);
+        ctx.lineTo(wx + side * 6, wy + 22);
+        ctx.stroke();
+      }
+    }
+
+    // 9. Floating Action Callouts
     for (let i = 0; i < engine.callouts.length; i++) {
       const c = engine.callouts[i];
       if (!c.active) continue;
       ctx.save();
       ctx.globalAlpha = Math.min(1, c.life * 1.5);
-      ctx.fillStyle = c.color;
-      ctx.font = `700 ${width < 560 ? 13 : 16}px "DM Sans", sans-serif`;
+      ctx.fillStyle = '#09090b';
+      ctx.font = `800 ${width < 560 ? 14 : 17}px "DM Sans", sans-serif`;
       ctx.textAlign = 'center';
+      ctx.fillText(c.text, c.x + 1, c.y + 1.5);
+      ctx.fillStyle = c.color;
       ctx.fillText(c.text, c.x, c.y);
       ctx.restore();
     }
 
-    // 9. Screen Damage Flash Tint
+    // 10. Screen Damage Flash Tint
     if (engine.hitFlash > 0) {
-      ctx.fillStyle = `rgba(239, 68, 68, ${engine.hitFlash * 0.25})`;
+      ctx.fillStyle = `rgba(239, 68, 68, ${engine.hitFlash * 0.28})`;
       ctx.fillRect(0, 0, width, height);
     }
 
-    // 10. Crisp Top-Right Canvas Score & Stance Pill-Free HUD
+    // 11. Crisp Top-Right Canvas Score HUD
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
     ctx.font = `${width < 560 ? 11 : 13}px "Press Start 2P", monospace`;
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText(`HI ${String(Math.max(engine.highScore, Math.floor(engine.score))).padStart(5, '0')}`, width - 16, 14);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.9)';
+    ctx.fillText(
+      `HI ${String(Math.max(engine.highScore, Math.floor(engine.score))).padStart(5, '0')}`,
+      width - 16,
+      14
+    );
     ctx.fillStyle = '#ffffff';
     ctx.fillText(String(Math.floor(engine.score)).padStart(5, '0'), width - 16, 34);
   }, []);
@@ -1327,12 +1692,20 @@ const ExerciseGame: React.FC = () => {
       engine.runnerCycle += dt * (11 + engine.speed * 10);
       if (engine.hitFlash > 0) engine.hitFlash = Math.max(0, engine.hitFlash - dt * 2.5);
 
-      // Smoothly interpolate runner lane & vertical stance
+      // Frame-rate-independent exponential smoothing for silky 60/120fps motion
       const targetH = engine.targetStance === 'low' ? 0 : engine.targetStance === 'high' ? 1.0 : 0.5;
-      const laneLerp = Math.min(1, dt * 16);
-      const heightLerp = Math.min(1, dt * 18);
-      engine.smoothLanePos += (engine.targetLane - engine.smoothLanePos) * laneLerp;
-      engine.smoothHeightPos += (targetH - engine.smoothHeightPos) * heightLerp;
+      const laneAlpha = 1 - Math.exp(-15 * dt);
+      const heightAlpha = 1 - Math.exp(-17 * dt);
+      const swayAlpha = 1 - Math.exp(-9 * dt);
+
+      engine.smoothLanePos += (engine.targetLane - engine.smoothLanePos) * laneAlpha;
+      engine.smoothHeightPos += (targetH - engine.smoothHeightPos) * heightAlpha;
+
+      const desiredTilt = Math.max(-0.24, Math.min(0.24, (engine.targetLane - engine.smoothLanePos) * 0.28));
+      engine.bodyTilt += (desiredTilt - engine.bodyTilt) * swayAlpha;
+
+      const desiredCamSway = -engine.smoothLanePos * 22;
+      engine.camSway += (desiredCamSway - engine.camSway) * swayAlpha;
 
       // Spawn waves
       engine.spawnTimer -= dt;
@@ -1341,8 +1714,8 @@ const ExerciseGame: React.FC = () => {
       }
 
       // Runner foreground screen position for particle bursts
-      const runnerM = getTrackMetrics(width, height, 0.08);
-      const runnerScreenX = getLaneCenterX(width, runnerM.trackHalfW, engine.smoothLanePos);
+      const runnerM = getTrackMetrics(width, height, 0.08, engine.camSway);
+      const runnerScreenX = getLaneCenterX(runnerM.centerX, runnerM.trackHalfW, engine.smoothLanePos);
       const runnerScreenY =
         runnerM.floorY -
         (engine.smoothHeightPos > 0.5
