@@ -322,7 +322,8 @@ const drawRunner = (
   heightPos: number, // 0 = squat, 0.5 = stand, 1.0 = reach/high
   cycle: number,
   hitFlash: number,
-  tiltAngle: number
+  tiltAngle: number,
+  combo = 1
 ) => {
   const squatFactor = heightPos < 0.45 ? (0.45 - heightPos) / 0.45 : 0; // 0..1
   const reachFactor = heightPos > 0.55 ? (heightPos - 0.55) / 0.45 : 0; // 0..1
@@ -331,7 +332,8 @@ const drawRunner = (
   const primarySuit = hitFlash > 0 ? '#fecdd3' : '#f8fafc';
   const shadedSuit = hitFlash > 0 ? '#fda4af' : '#cbd5e1';
   const rearLimb = hitFlash > 0 ? '#fb7185' : '#94a3b8';
-  const darkTrim = '#1e293b';
+  const darkTrim = '#0f172a';
+  const armorMid = '#1e293b';
   const stanceGlow =
     hitFlash > 0
       ? '#ef4444'
@@ -341,71 +343,106 @@ const drawRunner = (
           ? '#38bdf8'
           : '#f59e0b';
 
-  // 1. Soft Ground Contact Shadow & Stance Halo
-  const shadowScale = 1 - reachFactor * 0.34 + squatFactor * 0.2;
+  // 1. Soft Ground Contact Shadow & Stance Energy Halo
+  const shadowScale = 1 - reachFactor * 0.34 + squatFactor * 0.22;
   const shadowGrad = ctx.createRadialGradient(
     x,
     floorY + 2,
     2,
     x,
     floorY + 2,
-    unitH * 0.28 * shadowScale
+    unitH * 0.3 * shadowScale
   );
-  shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.58)');
+  shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
   shadowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = shadowGrad;
   ctx.beginPath();
-  ctx.ellipse(x, floorY + 2, unitH * 0.28 * shadowScale, unitH * 0.075 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, floorY + 2, unitH * 0.3 * shadowScale, unitH * 0.08 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle floor ring under runner matching active stance
+  // Concentric floor stance beacon
   ctx.strokeStyle = stanceGlow;
-  ctx.globalAlpha = 0.35 + reachFactor * 0.35 + squatFactor * 0.3;
-  ctx.lineWidth = Math.max(1.5, unitH * 0.022);
+  ctx.globalAlpha = 0.42 + reachFactor * 0.35 + squatFactor * 0.3;
+  ctx.lineWidth = Math.max(1.5, unitH * 0.024);
   ctx.beginPath();
-  ctx.ellipse(x, floorY + 1, unitH * 0.21 * shadowScale, unitH * 0.052 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, floorY + 1, unitH * 0.22 * shadowScale, unitH * 0.056 * shadowScale, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  // Pivot smoothly around ground/foot anchor for dynamic lane-turn banking
+  // Dynamic lane-banking afterimage ghosts on sharp turns or high combos
+  const bankStrength = Math.abs(tiltAngle);
+  if (bankStrength > 0.05 || combo >= 3) {
+    const echoDir = tiltAngle !== 0 ? -Math.sign(tiltAngle) : -1;
+    const echoSpread = Math.max(unitH * 0.055, bankStrength * unitH * 0.55);
+    [1, 2].forEach((stepIdx) => {
+      ctx.save();
+      ctx.translate(x + echoDir * echoSpread * stepIdx, floorY - liftY + stepIdx * 1.5);
+      ctx.rotate(tiltAngle * 0.7);
+      ctx.globalAlpha = stepIdx === 1 ? 0.16 : 0.08;
+      ctx.fillStyle = stanceGlow;
+      ctx.beginPath();
+      ctx.ellipse(0, -unitH * 0.42, unitH * 0.15, unitH * 0.34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // Pivot around ground/foot anchor for athletic lane-turn banking
   ctx.save();
   ctx.translate(x, floorY - liftY);
   ctx.rotate(tiltAngle);
 
-  // Boost Rings beneath boots when leaping in HIGH stance
+  // Boost Rings & Thruster Cones beneath boots when leaping in HIGH stance
   if (reachFactor > 0.2) {
-    ctx.strokeStyle = `rgba(16, 185, 129, ${0.55 * reachFactor})`;
+    ctx.strokeStyle = `rgba(16, 185, 129, ${0.62 * reachFactor})`;
     ctx.lineWidth = Math.max(2, unitH * 0.028);
     ctx.beginPath();
-    ctx.ellipse(0, unitH * 0.04, unitH * 0.19, unitH * 0.048, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, unitH * 0.04, unitH * 0.2, unitH * 0.05, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = `rgba(110, 231, 183, ${0.35 * reachFactor})`;
+    ctx.strokeStyle = `rgba(110, 231, 183, ${0.38 * reachFactor})`;
     ctx.lineWidth = Math.max(1.5, unitH * 0.018);
     ctx.beginPath();
-    ctx.ellipse(0, unitH * 0.11, unitH * 0.13, unitH * 0.034, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, unitH * 0.12, unitH * 0.13, unitH * 0.036, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // Proportions adapt elastically to Squat & Reach
+  // Squat slide energy sparks fanning outward from cleats
+  if (squatFactor > 0.42) {
+    ctx.strokeStyle = `rgba(56, 189, 248, ${0.72 * squatFactor})`;
+    ctx.lineWidth = Math.max(1.5, unitH * 0.02);
+    ctx.lineCap = 'round';
+    [-1, 1].forEach((side) => {
+      const sparkBase = side * unitH * 0.18;
+      const flicker = Math.sin(cycle * 2 + side) * unitH * 0.025;
+      ctx.beginPath();
+      ctx.moveTo(sparkBase, -unitH * 0.01);
+      ctx.lineTo(sparkBase + side * unitH * 0.09, -unitH * 0.055 + flicker);
+      ctx.moveTo(sparkBase * 0.9, -unitH * 0.03);
+      ctx.lineTo(sparkBase + side * unitH * 0.06, -unitH * 0.08 - flicker);
+      ctx.stroke();
+    });
+  }
+
+  // Elastic Runner Proportions
   const bob = Math.abs(Math.sin(cycle)) * unitH * 0.026 * (1 - squatFactor * 0.8) * (1 - reachFactor * 0.7);
   const legHeight = unitH * (0.35 - squatFactor * 0.16 + reachFactor * 0.04);
   const torsoHeight = unitH * (0.28 - squatFactor * 0.045);
   const hipY = -legHeight - bob;
   const shoulderY = hipY - torsoHeight;
-  const headRadius = unitH * 0.105;
-  const headCenterY = shoulderY - headRadius * 1.28;
+  const headRadius = unitH * 0.108;
+  const headCenterY = shoulderY - headRadius * 1.3;
 
   const strideSin = Math.sin(cycle);
   const strideCos = Math.cos(cycle);
   const strideAmp = unitH * 0.085 * (1 - squatFactor * 0.75) * (1 - reachFactor * 0.55);
-  const stanceSpread = unitH * (0.088 + squatFactor * 0.085);
-  const kneeOut = squatFactor * unitH * 0.095;
+  const stanceSpread = unitH * (0.09 + squatFactor * 0.088);
+  const kneeOut = squatFactor * unitH * 0.098;
 
-  const thighR = Math.max(3, unitH * 0.046);
-  const kneeR = Math.max(2.5, unitH * 0.036);
-  const ankleR = Math.max(2, unitH * 0.027);
-  const armUpperR = Math.max(2.5, unitH * 0.036);
+  const thighR = Math.max(3, unitH * 0.048);
+  const kneeR = Math.max(2.5, unitH * 0.037);
+  const ankleR = Math.max(2, unitH * 0.028);
+  const armUpperR = Math.max(2.5, unitH * 0.037);
   const armLowerR = Math.max(2, unitH * 0.028);
 
   const lFootX = -stanceSpread;
@@ -418,10 +455,8 @@ const drawRunner = (
   const rKneeX = stanceSpread + kneeOut;
   const rKneeY = (hipY + rFootY) * 0.5 + strideSin * strideAmp * 0.35;
 
-  const shoulderHalfW = unitH * 0.14;
-  const hipHalfW = unitH * 0.092;
-
-  // Determine left/right stride depth so rear limbs render behind torso & front limbs in front
+  const shoulderHalfW = unitH * 0.145;
+  const hipHalfW = unitH * 0.095;
   const leftIsBack = strideSin > 0;
 
   const drawLeg = (
@@ -432,84 +467,156 @@ const drawRunner = (
     fy: number,
     isBack: boolean
   ) => {
-    const color = isBack ? rearLimb : primarySuit;
-    drawTaperedLimb(ctx, hx, hipY, thighR, kx, ky, kneeR, color);
-    drawTaperedLimb(ctx, kx, ky, kneeR, fx, fy, ankleR, isBack ? rearLimb : shadedSuit);
+    const thighCol = isBack ? rearLimb : primarySuit;
+    const calfCol = isBack ? rearLimb : shadedSuit;
+    drawTaperedLimb(ctx, hx, hipY, thighR, kx, ky, kneeR, thighCol);
+    drawTaperedLimb(ctx, kx, ky, kneeR, fx, fy, ankleR, calfCol);
 
-    // Knee pad detail
+    // Athletic compression thigh stripe
+    if (!isBack) {
+      ctx.strokeStyle = stanceGlow;
+      ctx.lineWidth = Math.max(1.2, unitH * 0.012);
+      ctx.beginPath();
+      ctx.moveTo(hx, hipY + (ky - hipY) * 0.18);
+      ctx.lineTo(kx, hipY + (ky - hipY) * 0.72);
+      ctx.stroke();
+    }
+
+    // Sculpted Knee Guard + Glowing Core Pin
     ctx.fillStyle = darkTrim;
     ctx.beginPath();
-    ctx.arc(kx, ky, kneeR * 0.72, 0, Math.PI * 2);
+    ctx.arc(kx, ky, kneeR * 0.85, 0, Math.PI * 2);
     ctx.fill();
-
-    // Sculpted Athletic Sneaker
-    const shoeW = unitH * 0.088;
-    const shoeH = unitH * 0.044;
-    ctx.fillStyle = darkTrim;
-    ctx.beginPath();
-    ctx.ellipse(fx, fy - shoeH * 0.2, shoeW, shoeH, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Glowing sole rim
     ctx.fillStyle = stanceGlow;
     ctx.beginPath();
-    ctx.ellipse(fx, fy + shoeH * 0.12, shoeW * 0.92, shoeH * 0.35, 0, 0, Math.PI * 2);
+    ctx.arc(kx, ky, kneeR * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Downward boot thruster flame when jumping/reaching high
+    if (reachFactor > 0.28 && !isBack) {
+      const jetLen = unitH * 0.11 * reachFactor + Math.sin(cycle * 3) * unitH * 0.015;
+      const jetGrad = ctx.createLinearGradient(fx, fy, fx, fy + jetLen);
+      jetGrad.addColorStop(0, '#ecfdf5');
+      jetGrad.addColorStop(0.4, '#10b981');
+      jetGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+      ctx.fillStyle = jetGrad;
+      ctx.beginPath();
+      ctx.moveTo(fx - unitH * 0.04, fy + unitH * 0.015);
+      ctx.lineTo(fx + unitH * 0.04, fy + unitH * 0.015);
+      ctx.lineTo(fx, fy + jetLen);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Aerodynamic Hover-Cleat Sneaker
+    const shoeW = unitH * 0.092;
+    const shoeH = unitH * 0.046;
+    ctx.fillStyle = armorMid;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy - shoeH * 0.22, shoeW, shoeH, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // White upper vamp accent
+    ctx.fillStyle = isBack ? rearLimb : primarySuit;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy - shoeH * 0.38, shoeW * 0.56, shoeH * 0.42, 0, Math.PI, 0);
+    ctx.fill();
+
+    // Luminous sole trim
+    ctx.fillStyle = stanceGlow;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy + shoeH * 0.12, shoeW * 0.94, shoeH * 0.34, 0, 0, Math.PI * 2);
     ctx.fill();
   };
 
   const drawArm = (side: -1 | 1, isBack: boolean) => {
     const sX = side * shoulderHalfW * 0.94;
-    const sY = shoulderY + unitH * 0.02;
-    const swing = side * strideCos * unitH * 0.075 * (1 - reachFactor) * (1 - squatFactor);
+    const sY = shoulderY + unitH * 0.025;
+    const swing = side * strideCos * unitH * 0.078 * (1 - reachFactor) * (1 - squatFactor);
 
     const eX =
       reachFactor > 0.2
-        ? sX + side * unitH * 0.11 * (1 - reachFactor * 0.25)
-        : sX + side * unitH * (0.085 + squatFactor * 0.085);
+        ? sX + side * unitH * 0.115 * (1 - reachFactor * 0.24)
+        : sX + side * unitH * (0.088 + squatFactor * 0.085);
     const eY =
       reachFactor > 0.2
-        ? shoulderY - unitH * 0.14 * (reachFactor * 1.25)
+        ? shoulderY - unitH * 0.145 * (reachFactor * 1.25)
         : shoulderY + unitH * (0.11 - squatFactor * 0.05) + swing;
 
     const hX =
       reachFactor > 0.2
-        ? eX + side * unitH * 0.045
+        ? eX + side * unitH * 0.042
         : eX - side * unitH * (squatFactor * 0.06);
     const hY =
       reachFactor > 0.2
-        ? shoulderY - unitH * 0.34 * reachFactor
+        ? shoulderY - unitH * 0.35 * reachFactor
         : eY + unitH * (0.095 - squatFactor * 0.07) + swing * 0.55;
 
-    const color = isBack ? rearLimb : primarySuit;
-    drawTaperedLimb(ctx, sX, sY, armUpperR, eX, eY, armLowerR, color);
-    drawTaperedLimb(ctx, eX, eY, armLowerR, hX, hY, armLowerR * 0.8, isBack ? rearLimb : shadedSuit);
+    const upperCol = isBack ? rearLimb : primarySuit;
+    const foreCol = isBack ? rearLimb : shadedSuit;
+    drawTaperedLimb(ctx, sX, sY, armUpperR, eX, eY, armLowerR, upperCol);
+    drawTaperedLimb(ctx, eX, eY, armLowerR, hX, hY, armLowerR * 0.82, foreCol);
 
-    // Glowing gauntlet / wristband
+    // Elbow pad
+    ctx.fillStyle = darkTrim;
+    ctx.beginPath();
+    ctx.arc(eX, eY, armLowerR * 0.88, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sculpted Athletic Glove + Wristband
+    ctx.fillStyle = darkTrim;
+    ctx.beginPath();
+    ctx.arc(hX, hY, armLowerR * 1.24, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.fillStyle = stanceGlow;
     ctx.beginPath();
-    ctx.arc(hX, hY, armLowerR * 1.15, 0, Math.PI * 2);
+    ctx.arc(hX, hY, armLowerR * 0.82, 0, Math.PI * 2);
     ctx.fill();
   };
 
-  // 2. Flowing Energy Scarf / Motion Ribbon behind torso
-  const scarfWave = Math.sin(cycle * 0.85) * unitH * 0.045;
+  // 2. Twin Flowing Energy Scarf Ribbons trailing from shoulders
+  const scarfWave1 = Math.sin(cycle * 0.85) * unitH * 0.048;
+  const scarfWave2 = Math.cos(cycle * 0.9 + 1.1) * unitH * 0.042;
+  ctx.save();
+  ctx.globalAlpha = 0.85;
   ctx.fillStyle = stanceGlow;
   ctx.beginPath();
-  ctx.moveTo(-unitH * 0.05, shoulderY + 2);
+  ctx.moveTo(-unitH * 0.04, shoulderY + 2);
   ctx.quadraticCurveTo(
-    -unitH * 0.17,
-    shoulderY - unitH * 0.05 + scarfWave,
-    -unitH * 0.25,
-    shoulderY + unitH * 0.04 + scarfWave * 1.4
+    -unitH * 0.18,
+    shoulderY - unitH * 0.06 + scarfWave1,
+    -unitH * 0.28,
+    shoulderY + unitH * 0.03 + scarfWave1 * 1.45
   );
   ctx.quadraticCurveTo(
-    -unitH * 0.15,
-    shoulderY + unitH * 0.07 + scarfWave * 0.6,
+    -unitH * 0.16,
+    shoulderY + unitH * 0.075 + scarfWave1 * 0.6,
     -unitH * 0.03,
-    shoulderY + unitH * 0.06
+    shoulderY + unitH * 0.065
   );
   ctx.closePath();
   ctx.fill();
+
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(unitH * 0.03, shoulderY + 3);
+  ctx.quadraticCurveTo(
+    -unitH * 0.12,
+    shoulderY + unitH * 0.02 + scarfWave2,
+    -unitH * 0.22,
+    shoulderY + unitH * 0.09 + scarfWave2 * 1.2
+  );
+  ctx.quadraticCurveTo(
+    -unitH * 0.1,
+    shoulderY + unitH * 0.1 + scarfWave2 * 0.4,
+    0,
+    shoulderY + unitH * 0.075
+  );
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
 
   // 3. Back Arm & Back Leg
   drawArm(leftIsBack ? -1 : 1, true);
@@ -519,7 +626,7 @@ const drawRunner = (
     drawLeg(unitH * 0.065, rKneeX, rKneeY, rFootX, rFootY, true);
   }
 
-  // 4. Sculpted Shaded Torso & Core Vest
+  // 4. Sculpted Exosuit Torso, Ballistic Vest, Utility Belt & Pulse Reactor
   const torsoGrad = ctx.createLinearGradient(-shoulderHalfW, shoulderY, shoulderHalfW, hipY);
   torsoGrad.addColorStop(0, primarySuit);
   torsoGrad.addColorStop(1, shadedSuit);
@@ -527,38 +634,58 @@ const drawRunner = (
   ctx.fillStyle = torsoGrad;
   ctx.beginPath();
   ctx.moveTo(-shoulderHalfW, shoulderY + unitH * 0.02);
-  ctx.quadraticCurveTo(0, shoulderY - unitH * 0.02, shoulderHalfW, shoulderY + unitH * 0.02);
+  ctx.quadraticCurveTo(0, shoulderY - unitH * 0.025, shoulderHalfW, shoulderY + unitH * 0.02);
   ctx.lineTo(hipHalfW, hipY + 2);
   ctx.quadraticCurveTo(0, hipY + unitH * 0.04, -hipHalfW, hipY + 2);
   ctx.closePath();
   ctx.fill();
 
-  // Inner athletic vest armor
+  // Inner dark ballistic vest plate
   ctx.fillStyle = darkTrim;
   ctx.beginPath();
-  ctx.moveTo(-shoulderHalfW * 0.62, shoulderY + torsoHeight * 0.12);
-  ctx.lineTo(shoulderHalfW * 0.62, shoulderY + torsoHeight * 0.12);
-  ctx.lineTo(hipHalfW * 0.65, hipY - torsoHeight * 0.08);
-  ctx.lineTo(-hipHalfW * 0.65, hipY - torsoHeight * 0.08);
+  ctx.moveTo(-shoulderHalfW * 0.66, shoulderY + torsoHeight * 0.1);
+  ctx.lineTo(shoulderHalfW * 0.66, shoulderY + torsoHeight * 0.1);
+  ctx.lineTo(hipHalfW * 0.7, hipY - torsoHeight * 0.06);
+  ctx.lineTo(-hipHalfW * 0.7, hipY - torsoHeight * 0.06);
   ctx.closePath();
   ctx.fill();
 
-  // Glowing Core Emblem
+  // Utility belt & glowing stance buckle
+  ctx.fillStyle = armorMid;
+  ctx.fillRect(-hipHalfW * 0.96, hipY - torsoHeight * 0.13, hipHalfW * 1.92, torsoHeight * 0.14);
+  ctx.fillStyle = stanceGlow;
+  ctx.fillRect(-hipHalfW * 0.28, hipY - torsoHeight * 0.12, hipHalfW * 0.56, torsoHeight * 0.12);
+
+  // Layered Pulse Core Reactor
   ctx.fillStyle = stanceGlow;
   ctx.beginPath();
-  ctx.moveTo(0, shoulderY + torsoHeight * 0.25);
-  ctx.lineTo(shoulderHalfW * 0.28, shoulderY + torsoHeight * 0.45);
-  ctx.lineTo(0, shoulderY + torsoHeight * 0.65);
-  ctx.lineTo(-shoulderHalfW * 0.28, shoulderY + torsoHeight * 0.45);
+  ctx.moveTo(0, shoulderY + torsoHeight * 0.22);
+  ctx.lineTo(shoulderHalfW * 0.3, shoulderY + torsoHeight * 0.43);
+  ctx.lineTo(0, shoulderY + torsoHeight * 0.64);
+  ctx.lineTo(-shoulderHalfW * 0.3, shoulderY + torsoHeight * 0.43);
   ctx.closePath();
   ctx.fill();
 
-  // Shoulder pauldrons
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(0, shoulderY + torsoHeight * 0.43, shoulderHalfW * 0.11, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Contoured Shoulder Pauldrons
   ctx.fillStyle = primarySuit;
   ctx.beginPath();
-  ctx.arc(-shoulderHalfW * 0.85, shoulderY + unitH * 0.03, armUpperR * 1.2, 0, Math.PI * 2);
-  ctx.arc(shoulderHalfW * 0.85, shoulderY + unitH * 0.03, armUpperR * 1.2, 0, Math.PI * 2);
+  ctx.arc(-shoulderHalfW * 0.86, shoulderY + unitH * 0.032, armUpperR * 1.25, 0, Math.PI * 2);
+  ctx.arc(shoulderHalfW * 0.86, shoulderY + unitH * 0.032, armUpperR * 1.25, 0, Math.PI * 2);
   ctx.fill();
+
+  ctx.strokeStyle = stanceGlow;
+  ctx.lineWidth = Math.max(1, unitH * 0.012);
+  ctx.beginPath();
+  ctx.arc(-shoulderHalfW * 0.86, shoulderY + unitH * 0.032, armUpperR * 1.25, Math.PI * 0.9, Math.PI * 1.9);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(shoulderHalfW * 0.86, shoulderY + unitH * 0.032, armUpperR * 1.25, Math.PI * 1.1, Math.PI * 0.1);
+  ctx.stroke();
 
   // 5. Front Leg & Front Arm
   if (leftIsBack) {
@@ -568,13 +695,26 @@ const drawRunner = (
   }
   drawArm(leftIsBack ? 1 : -1, false);
 
-  // 6. Neck, Aerodynamic Helmet & Reflective Visor
-  drawTaperedLimb(ctx, 0, shoulderY, unitH * 0.04, 0, headCenterY + headRadius * 0.6, unitH * 0.032, shadedSuit);
+  // 6. Neck, Aerodynamic Sport Helmet, Side Ear-Pods & Panoramic Visor
+  drawTaperedLimb(ctx, 0, shoulderY, unitH * 0.042, 0, headCenterY + headRadius * 0.6, unitH * 0.034, shadedSuit);
 
+  // Illuminated Helmet Side Ear-Pods
+  ctx.fillStyle = darkTrim;
+  ctx.beginPath();
+  ctx.roundRect(-headRadius * 1.12, headCenterY - headRadius * 0.25, headRadius * 0.26, headRadius * 0.56, 3);
+  ctx.roundRect(headRadius * 0.86, headCenterY - headRadius * 0.25, headRadius * 0.26, headRadius * 0.56, 3);
+  ctx.fill();
+  ctx.fillStyle = stanceGlow;
+  ctx.beginPath();
+  ctx.arc(-headRadius * 0.99, headCenterY + headRadius * 0.03, headRadius * 0.09, 0, Math.PI * 2);
+  ctx.arc(headRadius * 0.99, headCenterY + headRadius * 0.03, headRadius * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Helmet Main Shell
   const headGrad = ctx.createRadialGradient(
     -headRadius * 0.3,
-    headCenterY - headRadius * 0.3,
-    headRadius * 0.15,
+    headCenterY - headRadius * 0.35,
+    headRadius * 0.14,
     0,
     headCenterY,
     headRadius
@@ -586,33 +726,39 @@ const drawRunner = (
   ctx.arc(0, headCenterY, headRadius, 0, Math.PI * 2);
   ctx.fill();
 
-  // Sleek wrap-around athletic visor
+  // Aerodynamic Crown Fin
+  ctx.fillStyle = stanceGlow;
+  ctx.beginPath();
+  ctx.roundRect(-headRadius * 0.14, headCenterY - headRadius * 1.12, headRadius * 0.28, headRadius * 0.36, 2);
+  ctx.fill();
+
+  // Curved Panoramic Visor
   const visorGrad = ctx.createLinearGradient(-headRadius, headCenterY, headRadius, headCenterY);
-  visorGrad.addColorStop(0, '#0f172a');
-  visorGrad.addColorStop(0.5, '#1e293b');
+  visorGrad.addColorStop(0, '#020617');
+  visorGrad.addColorStop(0.5, '#0f172a');
   visorGrad.addColorStop(1, '#334155');
   ctx.fillStyle = visorGrad;
   ctx.beginPath();
   ctx.roundRect(
-    -headRadius * 0.86,
+    -headRadius * 0.88,
     headCenterY - headRadius * 0.34,
-    headRadius * 1.72,
-    headRadius * 0.56,
-    headRadius * 0.25
+    headRadius * 1.76,
+    headRadius * 0.58,
+    headRadius * 0.26
   );
   ctx.fill();
 
-  // Visor reflection sheen & glowing trim
   ctx.strokeStyle = stanceGlow;
-  ctx.lineWidth = Math.max(1.2, unitH * 0.016);
+  ctx.lineWidth = Math.max(1.3, unitH * 0.017);
   ctx.stroke();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  // Crisp Diagonal Specular Visor Glint
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
   ctx.beginPath();
   ctx.ellipse(
-    -headRadius * 0.35,
+    -headRadius * 0.34,
     headCenterY - headRadius * 0.14,
-    headRadius * 0.34,
+    headRadius * 0.36,
     headRadius * 0.1,
     -0.25,
     0,
@@ -1169,79 +1315,131 @@ const ExerciseGame: React.FC = () => {
     const horizon = getTrackMetrics(width, height, 1.0, sway);
     const playerMetrics = getTrackMetrics(width, height, 0.0, sway);
 
-    // 1. Twilight Atmospheric Sky & Horizon Glow
+    // 1. Rich Multi-Stop Twilight Nebula Sky
     const skyGrad = ctx.createLinearGradient(0, 0, 0, horizon.horizonY + 24);
-    skyGrad.addColorStop(0, '#050814');
-    skyGrad.addColorStop(0.55, '#131d3a');
-    skyGrad.addColorStop(1, '#312547');
+    skyGrad.addColorStop(0, '#030612');
+    skyGrad.addColorStop(0.45, '#0d152d');
+    skyGrad.addColorStop(0.8, '#231f46');
+    skyGrad.addColorStop(1, '#442646');
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, width, horizon.horizonY + 12);
 
-    // Crisp distant stars
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
-    for (let s = 0; s < 18; s++) {
+    // Twinkling stars
+    for (let s = 0; s < 24; s++) {
       const sx = ((s * 97 + 41) % 100) * 0.01 * width;
       const sy = ((s * 53 + 17) % 80) * 0.01 * horizon.horizonY;
-      const sr = (s % 3 === 0 ? 1.5 : 1);
+      const sr = s % 4 === 0 ? 1.8 : 1.1;
+      const twinkle = 0.35 + 0.45 * Math.sin(engine.runnerCycle * 0.3 + s);
+      ctx.fillStyle = `rgba(226, 232, 240, ${twinkle.toFixed(2)})`;
       ctx.fillRect(sx, sy, sr, sr);
     }
 
-    // Glowing Horizon Sun / Portal Disc centered on vanishing point
+    // Glowing Segmented Horizon Sun centered on vanishing point
     const sunX = horizon.centerX;
-    const sunY = horizon.horizonY - height * 0.015;
-    const sunR = Math.min(width, height) * 0.14;
-    const sunBloom = ctx.createRadialGradient(sunX, sunY, sunR * 0.15, sunX, sunY, sunR * 2.2);
-    sunBloom.addColorStop(0, 'rgba(251, 191, 36, 0.55)');
-    sunBloom.addColorStop(0.45, 'rgba(245, 158, 11, 0.18)');
+    const sunY = horizon.horizonY - height * 0.012;
+    const sunR = Math.min(width, height) * 0.145;
+    const sunBloom = ctx.createRadialGradient(sunX, sunY, sunR * 0.15, sunX, sunY, sunR * 2.5);
+    sunBloom.addColorStop(0, 'rgba(251, 191, 36, 0.62)');
+    sunBloom.addColorStop(0.42, 'rgba(245, 158, 11, 0.22)');
     sunBloom.addColorStop(1, 'rgba(245, 158, 11, 0)');
     ctx.fillStyle = sunBloom;
     ctx.beginPath();
-    ctx.arc(sunX, sunY, sunR * 2.2, 0, Math.PI * 2);
+    ctx.arc(sunX, sunY, sunR * 2.5, 0, Math.PI * 2);
     ctx.fill();
 
-    const sunDisc = ctx.createLinearGradient(0, sunY - sunR, 0, sunY + sunR * 0.6);
-    sunDisc.addColorStop(0, '#fde68a');
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 0.64, Math.PI, 0);
+    ctx.closePath();
+    ctx.clip();
+    const sunDisc = ctx.createLinearGradient(0, sunY - sunR * 0.65, 0, sunY);
+    sunDisc.addColorStop(0, '#fef08a');
+    sunDisc.addColorStop(0.55, '#fbbf24');
     sunDisc.addColorStop(1, '#f97316');
     ctx.fillStyle = sunDisc;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, sunR * 0.62, Math.PI, 0);
-    ctx.fill();
+    ctx.fillRect(sunX - sunR, sunY - sunR, sunR * 2, sunR);
 
-    // Distant Layered Canyon / Skyline Silhouette along Horizon
-    ctx.fillStyle = '#0f172a';
+    // Classic horizontal atmospheric slice cuts near lower sun edge
+    ctx.fillStyle = 'rgba(42, 24, 58, 0.72)';
+    [0.14, 0.27, 0.4].forEach((offsetRatio, idx) => {
+      const cutY = sunY - sunR * offsetRatio;
+      const cutH = Math.max(1.5, sunR * (0.045 - idx * 0.008));
+      ctx.fillRect(sunX - sunR, cutY, sunR * 2, cutH);
+    });
+    ctx.restore();
+
+    // Far Parallax Ridge Silhouette
+    ctx.fillStyle = '#141c38';
     ctx.beginPath();
     ctx.moveTo(0, horizon.horizonY);
-    const peaks = [0, 0.08, 0.15, 0.24, 0.34, 0.44, 0.56, 0.66, 0.77, 0.87, 0.94, 1.0];
-    const peakH = [0.06, 0.12, 0.05, 0.14, 0.07, 0.03, 0.03, 0.08, 0.15, 0.06, 0.11, 0.05];
-    for (let i = 0; i < peaks.length; i++) {
-      ctx.lineTo(peaks[i] * width + sway * 0.3, horizon.horizonY - peakH[i] * height * 0.45);
+    const farPeaks = [0, 0.1, 0.22, 0.35, 0.48, 0.62, 0.74, 0.88, 1.0];
+    const farH = [0.09, 0.15, 0.08, 0.17, 0.06, 0.16, 0.09, 0.14, 0.08];
+    for (let i = 0; i < farPeaks.length; i++) {
+      ctx.lineTo(farPeaks[i] * width + sway * 0.16, horizon.horizonY - farH[i] * height * 0.48);
     }
     ctx.lineTo(width, horizon.horizonY);
     ctx.closePath();
     ctx.fill();
 
-    // 2. Ground Backdrop & Subtle Perspective Landscape Grid
+    // Near Canyon / Skyline Silhouette along Horizon
+    ctx.fillStyle = '#090e1c';
+    ctx.beginPath();
+    ctx.moveTo(0, horizon.horizonY);
+    const peaks = [0, 0.08, 0.15, 0.24, 0.34, 0.44, 0.56, 0.66, 0.77, 0.87, 0.94, 1.0];
+    const peakH = [0.06, 0.12, 0.05, 0.14, 0.07, 0.025, 0.025, 0.08, 0.15, 0.06, 0.11, 0.05];
+    for (let i = 0; i < peaks.length; i++) {
+      ctx.lineTo(peaks[i] * width + sway * 0.34, horizon.horizonY - peakH[i] * height * 0.44);
+    }
+    ctx.lineTo(width, horizon.horizonY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Warm Horizon Atmospheric Rim Line
+    const horizonRim = ctx.createLinearGradient(0, 0, width, 0);
+    horizonRim.addColorStop(0, 'rgba(245, 158, 11, 0.05)');
+    horizonRim.addColorStop(0.5, 'rgba(251, 191, 36, 0.42)');
+    horizonRim.addColorStop(1, 'rgba(245, 158, 11, 0.05)');
+    ctx.strokeStyle = horizonRim;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, horizon.horizonY);
+    ctx.lineTo(width, horizon.horizonY);
+    ctx.stroke();
+
+    // 2. Ground Backdrop & Flanking Perspective Cyber Grid
     const groundGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, height);
-    groundGrad.addColorStop(0, '#111827');
-    groundGrad.addColorStop(1, '#070a12');
+    groundGrad.addColorStop(0, '#0f1629');
+    groundGrad.addColorStop(1, '#04070e');
     ctx.fillStyle = groundGrad;
     ctx.fillRect(0, horizon.horizonY, width, height - horizon.horizonY);
 
-    // Subtle flanking desert/cyber rays radiating from horizon
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.08)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.09)';
     ctx.lineWidth = 1;
-    [-1.8, -1.35, 1.35, 1.8].forEach((mult) => {
+    [-2.4, -1.8, -1.35, 1.35, 1.8, 2.4].forEach((mult) => {
       ctx.beginPath();
       ctx.moveTo(horizon.centerX + horizon.trackHalfW * mult, horizon.horizonY);
-      ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * mult, playerMetrics.playerFloorY);
+      ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * mult, playerMetrics.playerFloorY + 40);
       ctx.stroke();
     });
+
+    // Horizontal ground depth lines outside track
+    for (let g = 0; g < 6; g++) {
+      const gz = ((g / 6) - (engine.trackOffset % (1 / 6)) + 1) % 1;
+      const gm = getTrackMetrics(width, height, gz, sway);
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(0.03 + (1 - gz) * 0.07).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(0, gm.floorY);
+      ctx.lineTo(gm.centerX - gm.trackHalfW, gm.floorY);
+      ctx.moveTo(gm.centerX + gm.trackHalfW, gm.floorY);
+      ctx.lineTo(width, gm.floorY);
+      ctx.stroke();
+    }
 
     // 3. Reflective Perspective Track Surface
     const trackGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, playerMetrics.playerFloorY);
     trackGrad.addColorStop(0, '#1e293b');
-    trackGrad.addColorStop(0.25, '#18181b');
-    trackGrad.addColorStop(1, '#0f172a');
+    trackGrad.addColorStop(0.28, '#141824');
+    trackGrad.addColorStop(1, '#090e1a');
 
     ctx.beginPath();
     ctx.moveTo(horizon.centerX - horizon.trackHalfW, horizon.horizonY);
@@ -1253,28 +1451,42 @@ const ExerciseGame: React.FC = () => {
     ctx.fill();
 
     // Warm horizon reflection strip down track center
-    const sheenGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, height * 0.65);
-    sheenGrad.addColorStop(0, 'rgba(251, 191, 36, 0.16)');
+    const sheenGrad = ctx.createLinearGradient(0, horizon.horizonY, 0, height * 0.68);
+    sheenGrad.addColorStop(0, 'rgba(251, 191, 36, 0.2)');
     sheenGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
     ctx.fillStyle = sheenGrad;
     ctx.beginPath();
-    ctx.moveTo(horizon.centerX - horizon.trackHalfW * 0.55, horizon.horizonY);
-    ctx.lineTo(horizon.centerX + horizon.trackHalfW * 0.55, horizon.horizonY);
-    ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * 0.28, height * 0.65);
-    ctx.lineTo(playerMetrics.centerX - playerMetrics.trackHalfW * 0.28, height * 0.65);
+    ctx.moveTo(horizon.centerX - horizon.trackHalfW * 0.6, horizon.horizonY);
+    ctx.lineTo(horizon.centerX + horizon.trackHalfW * 0.6, horizon.horizonY);
+    ctx.lineTo(playerMetrics.centerX + playerMetrics.trackHalfW * 0.26, height * 0.68);
+    ctx.lineTo(playerMetrics.centerX - playerMetrics.trackHalfW * 0.26, height * 0.68);
     ctx.closePath();
     ctx.fill();
 
-    // 4. Scrolling Track Ribs & Speed Chevrons
+    // 4. Scrolling Track Ribs & Active-Lane Directional Speed Chevrons
     for (let i = 0; i < 9; i++) {
       const z = ((i / 9) - (engine.trackOffset % (1 / 9)) + 1) % 1;
       const m = getTrackMetrics(width, height, z, sway);
       ctx.beginPath();
       ctx.moveTo(m.centerX - m.trackHalfW, m.floorY);
       ctx.lineTo(m.centerX + m.trackHalfW, m.floorY);
-      ctx.strokeStyle = `rgba(148, 163, 184, ${0.04 + (1 - z) * 0.14})`;
-      ctx.lineWidth = 1 + (1 - z) * 1;
+      ctx.strokeStyle = `rgba(148, 163, 184, ${0.05 + (1 - z) * 0.14})`;
+      ctx.lineWidth = 1 + (1 - z) * 1.1;
       ctx.stroke();
+
+      // Subtle forward chevron on active lane
+      if (z > 0.15 && z < 0.92) {
+        const chevX = getLaneCenterX(m.centerX, m.trackHalfW, engine.smoothLanePos);
+        const chevW = m.trackHalfW * 0.12;
+        const chevH = m.unitH * 0.04;
+        ctx.strokeStyle = `rgba(251, 191, 36, ${0.06 + (1 - z) * 0.14})`;
+        ctx.lineWidth = Math.max(1, m.scale * 2);
+        ctx.beginPath();
+        ctx.moveTo(chevX - chevW, m.floorY + chevH);
+        ctx.lineTo(chevX, m.floorY);
+        ctx.lineTo(chevX + chevW, m.floorY + chevH);
+        ctx.stroke();
+      }
     }
 
     // Active Lane Spotlight Strip
@@ -1284,8 +1496,8 @@ const ExerciseGame: React.FC = () => {
       const topHalf = horizon.trackHalfW * 0.28;
       const botHalf = playerMetrics.trackHalfW * 0.28;
       const laneGlow = ctx.createLinearGradient(0, horizon.horizonY, 0, playerMetrics.playerFloorY);
-      laneGlow.addColorStop(0, 'rgba(245, 158, 11, 0.02)');
-      laneGlow.addColorStop(1, 'rgba(245, 158, 11, 0.16)');
+      laneGlow.addColorStop(0, 'rgba(245, 158, 11, 0.03)');
+      laneGlow.addColorStop(1, 'rgba(245, 158, 11, 0.18)');
       ctx.fillStyle = laneGlow;
       ctx.beginPath();
       ctx.moveTo(lTopX - topHalf, horizon.horizonY);
@@ -1298,7 +1510,7 @@ const ExerciseGame: React.FC = () => {
 
     // Recessed Lane Dividers
     if (!verticalOnly) {
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.18)';
       ctx.lineWidth = 1.5;
       [-0.32, 0.32].forEach((offsetRatio) => {
         ctx.beginPath();
@@ -1308,20 +1520,45 @@ const ExerciseGame: React.FC = () => {
       });
     }
 
-    // Glowing Beveled Side Guardrails
+    // Double-Layered Beveled Side Guardrails
     ctx.lineCap = 'round';
     [-1, 1].forEach((side) => {
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.38)';
-      ctx.lineWidth = 7;
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.34)';
+      ctx.lineWidth = 9;
       ctx.beginPath();
       ctx.moveTo(horizon.centerX + side * horizon.trackHalfW, horizon.horizonY);
       ctx.lineTo(playerMetrics.centerX + side * playerMetrics.trackHalfW, playerMetrics.playerFloorY);
       ctx.stroke();
 
       ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.6;
       ctx.stroke();
     });
+
+    // Passing Trackside Light Pylons rushing past both guardrails
+    for (let p = 0; p < 6; p++) {
+      const pz = ((p / 6) - (engine.trackOffset % (1 / 6)) + 1) % 1;
+      if (pz < 0.04 || pz > 0.96) continue;
+      const pm = getTrackMetrics(width, height, pz, sway);
+      const postH = pm.unitH * 0.42;
+      const postW = Math.max(2, pm.scale * 5.5);
+      const postAlpha = Math.min(0.95, (1 - pz) * 1.4 + 0.15);
+
+      ctx.save();
+      ctx.globalAlpha = postAlpha;
+      [-1, 1].forEach((side) => {
+        const px = pm.centerX + side * (pm.trackHalfW + postW * 1.6);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(px - postW / 2, pm.floorY - postH, postW, postH);
+
+        // Glowing beacon tip
+        ctx.fillStyle = p % 2 === 0 ? '#fbbf24' : '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(px, pm.floorY - postH, Math.max(1.8, postW * 0.72), 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
 
     // 5. Sort & Render 3D Beveled Obstacles & Faceted Collectibles Back-to-Front
     const activeItems = engine.items.filter((it) => it.active).sort((a, b) => b.z - a.z);
@@ -1337,7 +1574,7 @@ const ExerciseGame: React.FC = () => {
       ctx.globalAlpha = alpha;
 
       // Ground depth shadow marker
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
       ctx.beginPath();
       ctx.ellipse(cx, m.floorY, laneW * 0.36, Math.max(2, m.unitH * 0.048), 0, 0, Math.PI * 2);
       ctx.fill();
@@ -1348,35 +1585,41 @@ const ExerciseGame: React.FC = () => {
         const beamH = beamBottom - beamTop;
         const beamX = cx - laneW * 0.47;
         const beamW = laneW * 0.94;
-        const postW = laneW * 0.085;
+        const postW = laneW * 0.09;
 
-        // Safe squat clearance zone floor tint
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+        // Safe squat clearance tunnel tint
+        const tunnelGrad = ctx.createLinearGradient(0, beamBottom, 0, m.floorY);
+        tunnelGrad.addColorStop(0, 'rgba(56, 189, 248, 0.06)');
+        tunnelGrad.addColorStop(1, 'rgba(56, 189, 248, 0.18)');
+        ctx.fillStyle = tunnelGrad;
         ctx.fillRect(beamX + postW, beamBottom, beamW - postW * 2, m.floorY - beamBottom);
 
-        // Brushed steel gantry pillars
+        // Brushed steel gantry pillars + illuminated base pads
         ctx.fillStyle = '#334155';
         ctx.fillRect(beamX, beamTop, postW, m.floorY - beamTop);
         ctx.fillRect(beamX + beamW - postW, beamTop, postW, m.floorY - beamTop);
         ctx.fillStyle = '#64748b';
         ctx.fillRect(beamX, beamTop, postW * 0.35, m.floorY - beamTop);
         ctx.fillRect(beamX + beamW - postW, beamTop, postW * 0.35, m.floorY - beamTop);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(beamX - postW * 0.15, m.floorY - Math.max(2, m.scale * 4), postW * 1.3, Math.max(2, m.scale * 4));
+        ctx.fillRect(beamX + beamW - postW * 1.15, m.floorY - Math.max(2, m.scale * 4), postW * 1.3, Math.max(2, m.scale * 4));
 
-        // Holographic amber overhead barrier with subtle gradient + caution stripes
+        // Holographic amber overhead barrier with hazard bars
         const beamGrad = ctx.createLinearGradient(0, beamTop, 0, beamBottom);
-        beamGrad.addColorStop(0, '#fbbf24');
+        beamGrad.addColorStop(0, '#fde047');
+        beamGrad.addColorStop(0.5, '#fbbf24');
         beamGrad.addColorStop(1, '#d97706');
         ctx.fillStyle = beamGrad;
         ctx.beginPath();
         ctx.roundRect(beamX, beamTop, beamW, beamH, Math.max(2, m.scale * 5));
         ctx.fill();
 
-        // Subtle diagonal hazard bars clipped inside beam
         ctx.save();
         ctx.beginPath();
         ctx.roundRect(beamX, beamTop, beamW, beamH, Math.max(2, m.scale * 5));
         ctx.clip();
-        ctx.fillStyle = 'rgba(24, 24, 27, 0.22)';
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
         const stripeW = beamW * 0.12;
         for (let sx = -beamH; sx < beamW + beamH; sx += stripeW * 2) {
           ctx.beginPath();
@@ -1396,7 +1639,7 @@ const ExerciseGame: React.FC = () => {
         ctx.stroke();
 
         if (m.scale > 0.32) {
-          ctx.fillStyle = '#18181b';
+          ctx.fillStyle = '#09090b';
           ctx.font = `800 ${Math.max(9, Math.round(m.unitH * 0.14))}px "DM Sans", sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -1407,7 +1650,7 @@ const ExerciseGame: React.FC = () => {
         const hurdleTop = m.floorY - hurdleH;
         const hX = cx - laneW * 0.45;
         const hW = laneW * 0.9;
-        const bevelDepth = Math.max(2, hurdleH * 0.18);
+        const bevelDepth = Math.max(2, hurdleH * 0.2);
 
         // 3D Top Bevel Face
         ctx.fillStyle = '#fb7185';
@@ -1422,11 +1665,15 @@ const ExerciseGame: React.FC = () => {
         // Main Coral Energy Body
         const hGrad = ctx.createLinearGradient(0, hurdleTop, 0, m.floorY);
         hGrad.addColorStop(0, '#f43f5e');
-        hGrad.addColorStop(1, '#9f1239');
+        hGrad.addColorStop(1, '#881337');
         ctx.fillStyle = hGrad;
         ctx.fillRect(hX, hurdleTop, hW, hurdleH);
 
-        // Top Neon Rail
+        // Side stanchions & Top Neon Rail
+        ctx.fillStyle = '#4c0519';
+        ctx.fillRect(hX, hurdleTop, hW * 0.07, hurdleH);
+        ctx.fillRect(hX + hW * 0.93, hurdleTop, hW * 0.07, hurdleH);
+
         ctx.fillStyle = '#ffe4e6';
         ctx.fillRect(hX, hurdleTop, hW, Math.max(2, m.scale * 3.5));
 
@@ -1455,16 +1702,18 @@ const ExerciseGame: React.FC = () => {
         const pGrad = ctx.createLinearGradient(pX, pillarTop, pX + pW, m.floorY);
         pGrad.addColorStop(0, '#64748b');
         pGrad.addColorStop(0.5, '#475569');
-        pGrad.addColorStop(1, '#334155');
+        pGrad.addColorStop(1, '#1e293b');
         ctx.fillStyle = pGrad;
         ctx.fillRect(pX, pillarTop, pW, pillarH);
 
-        // Recessed Dark Visor Stripes & Side Highlight
-        ctx.fillStyle = '#0f172a';
+        // Recessed Visor Stripes + Subtle Hazard Amber LEDs
+        ctx.fillStyle = '#090e1a';
         ctx.fillRect(pX + pW * 0.14, pillarTop + pillarH * 0.18, pW * 0.72, pillarH * 0.11);
         ctx.fillRect(pX + pW * 0.14, pillarTop + pillarH * 0.52, pW * 0.72, pillarH * 0.11);
+        ctx.fillStyle = '#f43f5e';
+        ctx.fillRect(pX + pW * 0.22, pillarTop + pillarH * 0.21, pW * 0.56, Math.max(1.5, pillarH * 0.03));
 
-        ctx.fillStyle = 'rgba(248, 250, 252, 0.24)';
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.26)';
         ctx.fillRect(pX, pillarTop, Math.max(1.5, pW * 0.08), pillarH);
 
         ctx.strokeStyle = '#94a3b8';
@@ -1473,21 +1722,27 @@ const ExerciseGame: React.FC = () => {
       } else if (item.kind === 'gem' || item.kind === 'shield') {
         const heightOffset =
           item.heightZone === 'high'
-            ? m.unitH * 0.80
+            ? m.unitH * 0.8
             : item.heightZone === 'low'
               ? m.unitH * 0.22
               : m.unitH * 0.48;
         const cy = m.floorY - heightOffset + Math.sin(item.pulsePhase) * m.unitH * 0.035;
-        const r = Math.max(6, m.unitH * 0.13);
+        const r = Math.max(6, m.unitH * 0.135);
 
         if (item.kind === 'gem') {
-          // Outer soft emerald glow
-          const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.9);
-          glow.addColorStop(0, 'rgba(16, 185, 129, 0.45)');
+          // Ground reflection shimmer
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+          ctx.beginPath();
+          ctx.ellipse(cx, m.floorY, r * 0.9, Math.max(2, r * 0.24), 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Outer emerald aura
+          const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 2);
+          glow.addColorStop(0, 'rgba(16, 185, 129, 0.52)');
           glow.addColorStop(1, 'rgba(16, 185, 129, 0)');
           ctx.fillStyle = glow;
           ctx.beginPath();
-          ctx.arc(cx, cy, r * 1.9, 0, Math.PI * 2);
+          ctx.arc(cx, cy, r * 2, 0, Math.PI * 2);
           ctx.fill();
 
           // Faceted 3D Diamond Prism
@@ -1509,7 +1764,7 @@ const ExerciseGame: React.FC = () => {
           ctx.fill();
 
           // Bright center facet highlight
-          ctx.fillStyle = '#d1fae5';
+          ctx.fillStyle = '#ecfdf5';
           ctx.beginPath();
           ctx.moveTo(cx, cy - r * 0.55);
           ctx.lineTo(cx + spinW * 0.35, cy);
@@ -1518,14 +1773,20 @@ const ExerciseGame: React.FC = () => {
           ctx.closePath();
           ctx.fill();
         } else {
-          // Energy Shield Orb with Orbital Ring
-          const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 2);
-          glow.addColorStop(0, 'rgba(56, 189, 248, 0.5)');
+          // Energy Shield Orb with Rotating Orbital Ring
+          const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 2.1);
+          glow.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
           glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
           ctx.fillStyle = glow;
           ctx.beginPath();
-          ctx.arc(cx, cy, r * 2, 0, Math.PI * 2);
+          ctx.arc(cx, cy, r * 2.1, 0, Math.PI * 2);
           ctx.fill();
+
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.75)';
+          ctx.lineWidth = Math.max(1.2, m.scale * 1.8);
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, r * 1.35, r * 0.48, Math.sin(item.pulsePhase * 0.5) * 0.45, 0, Math.PI * 2);
+          ctx.stroke();
 
           ctx.fillStyle = '#0ea5e9';
           ctx.beginPath();
@@ -1559,7 +1820,8 @@ const ExerciseGame: React.FC = () => {
       engine.smoothHeightPos,
       engine.runnerCycle,
       engine.hitFlash,
-      engine.bodyTilt
+      engine.bodyTilt,
+      engine.combo
     );
 
     // 7. Particles
@@ -1580,7 +1842,7 @@ const ExerciseGame: React.FC = () => {
       ctx.strokeStyle = `rgba(226, 232, 240, ${Math.min(0.28, engine.combo * 0.06)})`;
       ctx.lineWidth = 1.5;
       for (let w = 0; w < 6; w++) {
-        const progress = ((engine.trackOffset * 3.5 + w * 0.17) % 1);
+        const progress = (engine.trackOffset * 3.5 + w * 0.17) % 1;
         const side = w % 2 === 0 ? 1 : -1;
         const wx = width / 2 + side * width * (0.36 + (w % 3) * 0.06);
         const wy = horizon.horizonY + progress * (height - horizon.horizonY);
@@ -1608,7 +1870,7 @@ const ExerciseGame: React.FC = () => {
 
     // 10. Screen Damage Flash Tint
     if (engine.hitFlash > 0) {
-      ctx.fillStyle = `rgba(239, 68, 68, ${engine.hitFlash * 0.28})`;
+      ctx.fillStyle = `rgba(244, 63, 94, ${engine.hitFlash * 0.28})`;
       ctx.fillRect(0, 0, width, height);
     }
 
@@ -1665,6 +1927,35 @@ const ExerciseGame: React.FC = () => {
     if (stageWrapperRef.current) observer.observe(stageWrapperRef.current);
     return () => observer.disconnect();
   }, [syncCanvasSize]);
+
+  // Ambient idle animation on Start screen before first run
+  useEffect(() => {
+    if (hasStarted || gameRunning) return;
+    let idleId = 0;
+    let lastT = 0;
+    const tickIdle = (t: number) => {
+      const engine = engineRef.current;
+      if (engine.running || engine.hasStarted) return;
+      if (!lastT) lastT = t;
+      const dt = Math.min((t - lastT) / 1000, 0.05);
+      lastT = t;
+      engine.trackOffset += 0.16 * dt;
+      engine.runnerCycle += 6.2 * dt;
+
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) {
+          const { width, height } = engine.world;
+          ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+          renderArena(ctx, engine);
+        }
+      }
+      idleId = requestAnimationFrame(tickIdle);
+    };
+    idleId = requestAnimationFrame(tickIdle);
+    return () => cancelAnimationFrame(idleId);
+  }, [gameRunning, hasStarted, renderArena]);
 
   // --- MAIN GAME LOOP ---
 
@@ -2425,32 +2716,32 @@ const ExerciseGame: React.FC = () => {
       {/* MAIN ARENA COLUMN */}
       <section className="flex flex-col gap-3 sm:gap-4 min-w-0">
         {/* CONTROL MODE SELECTOR */}
-        <div className="bg-white border border-stone-200 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2">
+        <div className="bg-slate-900/90 border border-slate-800/90 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2 shadow-lg shadow-black/30">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-xs font-semibold text-stone-800 whitespace-nowrap">
+            <span className="text-xs font-semibold text-slate-100 whitespace-nowrap">
               Movement Mode
             </span>
-            <span className="text-[11px] font-medium text-stone-500 whitespace-nowrap">
+            <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap tabular-nums">
               {laneLabel} · {stanceLabel}
             </span>
           </div>
-          <div className="flex items-center gap-1 p-1 bg-stone-100 rounded-xl overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 bg-slate-950/90 border border-slate-800/80 rounded-xl overflow-x-auto">
             {CONTROL_MODES.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 onClick={() => handleModeChange(m.id)}
-                className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                   controlMode === m.id
-                    ? 'bg-white text-stone-900 shadow-sm'
-                    : 'text-stone-600 hover:text-stone-900'
+                    ? 'bg-amber-400 text-slate-950 font-semibold shadow-sm'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
                 }`}
               >
                 {m.label}
               </button>
             ))}
           </div>
-          <p className="text-[11px] sm:text-xs text-stone-500 px-1 leading-snug">
+          <p className="text-[11px] sm:text-xs text-slate-400 px-1 leading-snug">
             {activeModeMeta.hint}
           </p>
         </div>
@@ -2475,7 +2766,7 @@ const ExerciseGame: React.FC = () => {
               window.setTimeout(() => setManualStance('mid'), 450);
             }
           }}
-          className="relative w-full aspect-[8/7] sm:aspect-[16/9] bg-slate-950 border border-stone-300 rounded-2xl shadow-sm overflow-hidden select-none touch-manipulation"
+          className="relative w-full aspect-[8/7] sm:aspect-[16/9] bg-[#050812] border border-slate-700/80 ring-1 ring-amber-400/10 rounded-2xl shadow-2xl shadow-black/60 overflow-hidden select-none touch-manipulation"
         >
           <canvas ref={canvasRef} className="block w-full h-full" />
 
@@ -2484,7 +2775,7 @@ const ExerciseGame: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsMuted(!isMuted)}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-900/75 text-slate-200 hover:text-white hover:bg-slate-800 active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-900/80 border border-slate-700/70 text-slate-200 hover:text-white hover:bg-slate-800 active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               aria-label={isMuted ? 'Unmute sound' : 'Mute sound'}
             >
               {isMuted ? (
@@ -2501,16 +2792,16 @@ const ExerciseGame: React.FC = () => {
               )}
             </button>
 
-            <div className="px-3 py-1.5 rounded-xl bg-slate-900/75 text-xs font-medium text-white flex items-center gap-2.5 tabular-nums">
+            <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-700/70 text-xs font-medium text-white flex items-center gap-2.5 tabular-nums">
               <span>Shields {liveShields}/3</span>
-              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
               <span className="text-amber-400 font-semibold">x{liveCombo}</span>
             </div>
           </div>
 
           {/* START / SETUP OVERLAY */}
           {!gameRunning && !hasStarted && (
-            <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-[2px] flex flex-col items-center justify-center z-10 p-4 text-center">
+            <div className="absolute inset-0 bg-slate-950/72 backdrop-blur-[2px] flex flex-col items-center justify-center z-10 p-4 text-center">
               {isLoading ? (
                 <div className="flex flex-col items-center gap-3">
                   <div className="w-8 h-8 border-4 border-slate-700 border-t-amber-400 rounded-full animate-spin" />
@@ -2521,7 +2812,7 @@ const ExerciseGame: React.FC = () => {
               ) : (
                 <div className="flex flex-col items-center gap-3 max-w-md">
                   <h2 className="font-press-start text-base sm:text-xl text-white">
-                    PULSE GATE
+                    PULSE <span className="text-amber-400">GATE</span>
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                     Squat under amber beams, reach overhead over red hurdles, and step sideways around pillars.
@@ -2544,7 +2835,7 @@ const ExerciseGame: React.FC = () => {
                       className={`min-h-[48px] px-5 py-3 font-press-start text-xs rounded-xl active:scale-[0.98] transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                         cameraReady || controlMode === 'manual'
                           ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                          : 'bg-slate-800 text-white hover:bg-slate-700 border border-slate-600'
+                          : 'bg-slate-800/90 text-white hover:bg-slate-700 border border-slate-600'
                       }`}
                     >
                       {cameraReady || controlMode === 'manual' ? 'START WORKOUT' : 'PLAY TOUCH / KEYS'}
@@ -2600,25 +2891,25 @@ const ExerciseGame: React.FC = () => {
         </div>
 
         {/* LIVE WORKOUT COUNTERS (Unboxed, clean tabular numerals) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs sm:text-sm text-stone-600 tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs sm:text-sm text-slate-400 tabular-nums">
           <div className="flex items-center gap-3 flex-wrap">
             <span>
-              <strong className="text-stone-900">{stats.squats}</strong> Squats
+              <strong className="text-amber-400">{stats.squats}</strong> Squats
             </span>
-            <span aria-hidden="true" className="text-stone-300">·</span>
+            <span aria-hidden="true" className="text-slate-700">·</span>
             <span>
-              <strong className="text-stone-900">{stats.reaches}</strong> Reaches
+              <strong className="text-emerald-400">{stats.reaches}</strong> Reaches
             </span>
-            <span aria-hidden="true" className="text-stone-300">·</span>
+            <span aria-hidden="true" className="text-slate-700">·</span>
             <span>
-              <strong className="text-stone-900">{stats.dodges}</strong> Dodges
+              <strong className="text-sky-400">{stats.dodges}</strong> Dodges
             </span>
-            <span aria-hidden="true" className="text-stone-300">·</span>
+            <span aria-hidden="true" className="text-slate-700">·</span>
             <span>
-              <strong className="text-stone-900">{estKcal}</strong> kcal
+              <strong className="text-slate-100">{estKcal}</strong> kcal
             </span>
           </div>
-          <span className="text-xs text-stone-500">
+          <span className="text-xs text-slate-400">
             {stats.activeSeconds}s active
           </span>
         </div>
@@ -2632,7 +2923,7 @@ const ExerciseGame: React.FC = () => {
               e.preventDefault();
               stepManualLane(-1);
             }}
-            className="min-h-[48px] px-3 py-2 bg-white border border-stone-300 text-stone-800 rounded-xl font-semibold text-xs sm:text-sm hover:bg-stone-100 active:scale-[0.97] disabled:opacity-40 transition-all touch-manipulation whitespace-nowrap"
+            className="min-h-[48px] px-3 py-2 bg-slate-900/95 border border-slate-700/90 text-slate-100 rounded-xl font-semibold text-xs sm:text-sm hover:bg-slate-800 hover:border-slate-600 active:scale-[0.97] disabled:opacity-40 transition-all touch-manipulation whitespace-nowrap"
           >
             ← Left Lane
           </button>
@@ -2648,10 +2939,10 @@ const ExerciseGame: React.FC = () => {
             onPointerUp={() => setManualStance('mid')}
             onPointerLeave={() => setManualStance('mid')}
             onPointerCancel={() => setManualStance('mid')}
-            className={`min-h-[48px] px-3 py-2 rounded-xl font-semibold text-xs sm:text-sm transition-all touch-manipulation whitespace-nowrap ${
+            className={`min-h-[48px] px-3 py-2 rounded-xl font-bold text-xs sm:text-sm transition-all touch-manipulation whitespace-nowrap ${
               liveStance === 'high'
-                ? 'bg-emerald-500 text-white scale-[0.97]'
-                : 'bg-stone-900 text-white hover:bg-stone-800'
+                ? 'bg-emerald-500 text-slate-950 scale-[0.97]'
+                : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
             }`}
           >
             ↑ Reach High
@@ -2669,8 +2960,8 @@ const ExerciseGame: React.FC = () => {
             onPointerCancel={() => setManualStance('mid')}
             className={`min-h-[48px] px-3 py-2 rounded-xl font-semibold text-xs sm:text-sm border transition-all touch-manipulation whitespace-nowrap ${
               liveStance === 'low'
-                ? 'bg-sky-500 border-sky-500 text-white scale-[0.97]'
-                : 'bg-white border-stone-300 text-stone-800 hover:bg-stone-100'
+                ? 'bg-sky-500 border-sky-400 text-slate-950 font-bold scale-[0.97]'
+                : 'bg-slate-900/95 border-slate-700/90 text-slate-100 hover:bg-slate-800'
             }`}
           >
             ↓ Squat
@@ -2683,20 +2974,20 @@ const ExerciseGame: React.FC = () => {
               e.preventDefault();
               stepManualLane(1);
             }}
-            className="min-h-[48px] px-3 py-2 bg-white border border-stone-300 text-stone-800 rounded-xl font-semibold text-xs sm:text-sm hover:bg-stone-100 active:scale-[0.97] disabled:opacity-40 transition-all touch-manipulation whitespace-nowrap"
+            className="min-h-[48px] px-3 py-2 bg-slate-900/95 border border-slate-700/90 text-slate-100 rounded-xl font-semibold text-xs sm:text-sm hover:bg-slate-800 hover:border-slate-600 active:scale-[0.97] disabled:opacity-40 transition-all touch-manipulation whitespace-nowrap"
           >
             Right Lane →
           </button>
         </div>
 
         {/* SETTINGS BAR */}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-stone-200 rounded-2xl p-3 sm:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800/90 rounded-2xl p-3 sm:px-4 shadow-lg shadow-black/30">
           <div className="flex flex-wrap items-center gap-2">
             {controlMode !== 'manual' && (
               <button
                 type="button"
                 onClick={() => setShowTracker(!showTracker)}
-                className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-200 bg-stone-50 text-stone-800 hover:bg-stone-100 transition-colors whitespace-nowrap"
+                className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-700 bg-slate-800/90 text-slate-200 hover:bg-slate-700/90 transition-colors whitespace-nowrap"
               >
                 {showTracker ? 'Hide Camera' : 'Show Camera'}
               </button>
@@ -2706,7 +2997,7 @@ const ExerciseGame: React.FC = () => {
               <button
                 type="button"
                 onClick={() => enableCam(facingMode)}
-                className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl bg-amber-400 text-stone-950 hover:bg-amber-300 transition-colors whitespace-nowrap"
+                className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl bg-amber-400 text-slate-950 hover:bg-amber-300 transition-colors whitespace-nowrap"
               >
                 Enable Camera
               </button>
@@ -2717,14 +3008,14 @@ const ExerciseGame: React.FC = () => {
                 <button
                   type="button"
                   onClick={calibrateNeutral}
-                  className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-200 bg-white text-stone-800 hover:bg-stone-100 transition-colors whitespace-nowrap"
+                  className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-700 bg-slate-800/90 text-slate-200 hover:bg-slate-700/90 transition-colors whitespace-nowrap"
                 >
                   {calibratedBanner ? 'Centered!' : 'Recenter'}
                 </button>
                 <button
                   type="button"
                   onClick={handleFlipCamera}
-                  className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 transition-colors whitespace-nowrap"
+                  className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-slate-700 bg-slate-800/90 text-slate-200 hover:bg-slate-700/90 transition-colors whitespace-nowrap"
                 >
                   {facingMode === 'user' ? 'Front Cam' : 'Rear Cam'}
                 </button>
@@ -2735,7 +3026,7 @@ const ExerciseGame: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setManualLane(0)}
-                className="min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition-colors whitespace-nowrap sm:hidden"
+                className="min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition-colors whitespace-nowrap sm:hidden"
               >
                 Center Lane
               </button>
@@ -2743,10 +3034,10 @@ const ExerciseGame: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-xs text-stone-500 font-medium whitespace-nowrap">
+            <span className="text-xs text-slate-400 font-medium whitespace-nowrap">
               Sensitivity
             </span>
-            <div className="flex items-center p-1 bg-stone-100 rounded-xl">
+            <div className="flex items-center p-1 bg-slate-950/90 border border-slate-800 rounded-xl">
               {(['low', 'medium', 'high'] as SensitivityLevel[]).map((level) => (
                 <button
                   key={level}
@@ -2754,8 +3045,8 @@ const ExerciseGame: React.FC = () => {
                   onClick={() => setSensitivity(level)}
                   className={`min-h-[36px] px-2.5 py-1 text-xs font-medium rounded-lg capitalize transition-colors whitespace-nowrap ${
                     sensitivity === level
-                      ? 'bg-white text-stone-900 shadow-sm'
-                      : 'text-stone-600 hover:text-stone-900'
+                      ? 'bg-slate-800 text-amber-300 border border-amber-400/30 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100'
                   }`}
                 >
                   {level}
@@ -2769,12 +3060,12 @@ const ExerciseGame: React.FC = () => {
       {/* BODY / HAND TRACKER SIDEBAR */}
       {showTracker && controlMode !== 'manual' && (
         <aside className="flex flex-col gap-3 w-full">
-          <div className="bg-white border border-stone-200 rounded-2xl p-3 shadow-sm flex flex-col gap-2.5">
+          <div className="bg-slate-900/90 border border-slate-800/90 rounded-2xl p-3 shadow-lg shadow-black/30 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2 px-1">
-              <span className="text-xs font-semibold text-stone-800 whitespace-nowrap">
+              <span className="text-xs font-semibold text-slate-100 whitespace-nowrap">
                 {controlMode === 'pinch' ? 'Hand Tracker' : 'Posture Tracker'}
               </span>
-              <span className="text-xs font-medium text-stone-500 whitespace-nowrap">
+              <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
                 {cameraReady
                   ? `${laneLabel} · ${stanceLabel}`
                   : 'Camera Standby'}
@@ -2782,7 +3073,7 @@ const ExerciseGame: React.FC = () => {
             </div>
 
             <div
-              className={`relative w-full max-w-[380px] mx-auto lg:max-w-none bg-stone-950 rounded-xl overflow-hidden border border-stone-200 ${
+              className={`relative w-full max-w-[380px] mx-auto lg:max-w-none bg-slate-950 rounded-xl overflow-hidden border border-slate-800 ${
                 videoAspect < 0.9
                   ? 'aspect-[3/4]'
                   : videoAspect > 1.5
@@ -2807,21 +3098,21 @@ const ExerciseGame: React.FC = () => {
               />
 
               {!cameraReady && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-stone-900/90 text-stone-200">
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-10 h-10 mb-2 text-stone-400">
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-slate-950/95 text-slate-200">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-10 h-10 mb-2 text-amber-400/80">
                     <path d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
                   </svg>
-                  <p className="text-xs font-medium text-stone-200 mb-1">
+                  <p className="text-xs font-medium text-slate-100 mb-1">
                     {activeModeMeta.label}
                   </p>
-                  <p className="text-[11px] text-stone-400 max-w-[240px]">
+                  <p className="text-[11px] text-slate-400 max-w-[240px]">
                     {activeModeMeta.hint}
                   </p>
                 </div>
               )}
 
               {cameraReady && (
-                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-black/60 backdrop-blur-sm text-[11px] text-white font-medium pointer-events-none">
+                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-black/65 backdrop-blur-sm text-[11px] text-white font-medium pointer-events-none">
                   <span>
                     {trackingQuality === 'hand'
                       ? 'Hand locked'
@@ -2846,8 +3137,8 @@ const ExerciseGame: React.FC = () => {
               )}
             </div>
 
-            <p className="text-[11px] text-stone-500 leading-relaxed px-1">
-              Tip: Stand upright and tap <strong>Recenter</strong> if your lane or standing height feels off. All video runs locally on your device.
+            <p className="text-[11px] text-slate-400 leading-relaxed px-1">
+              Tip: Stand upright and tap <strong className="text-slate-200">Recenter</strong> if your lane or standing height feels off. All video runs locally on your device.
             </p>
           </div>
         </aside>
