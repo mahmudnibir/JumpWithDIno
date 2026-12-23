@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Dino Jump — Body-Controlled Arcade</title>
+    <meta name="description" content="Burn calories, not just time! Jump and squat in real life to dodge cacti and pterodactyls using on-device MediaPipe pose tracking.">
+    <meta property="og:title" content="Dino Jump — Body-Controlled Arcade">
+    <meta property="og:description" content="Burn calories, not just time! Jump and squat in real life to dodge cacti and pterodactyls using on-device MediaPipe pose tracking.">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              'press-start': ['"Press Start 2P"', 'monospace'],
+              'sans': ['"DM Sans"', 'system-ui', 'sans-serif'],
+            },
+            colors: {
+              game: {
+                bg: '#f5f5f4',
+                surface: '#ffffff',
+                border: '#e5e5e5',
+                text: '#292524',
+                muted: '#78716c',
+                accent: '#f59e0b',
+                danger: '#ef4444',
+              }
+            }
+          }
+        }
+      }
+    </script>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body class="bg-game-bg text-game-text font-sans antialiased selection:bg-amber-200 selection:text-stone-900">
+    <div id="root"></div>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>
