@@ -13,23 +13,36 @@ interface Landmark {
   visibility?: number;
 }
 
-type TrackingQuality = 'none' | 'upper' | 'full';
+type ControlMode = 'body' | 'pinch' | 'head' | 'hand' | 'voice';
+type TrackingQuality = 'none' | 'upper' | 'full' | 'hand' | 'mic';
 type SensitivityLevel = 'low' | 'medium' | 'high';
 
 interface VisionState {
+  visionFileset: any;
   poseLandmarker: any;
+  handLandmarker: any;
   lastVideoTime: number;
-  results: { landmarks?: Landmark[][] } | undefined;
+  poseResults: { landmarks?: Landmark[][] } | undefined;
+  handResults: { landmarks?: Landmark[][] } | undefined;
+  // Body vertical tracking
   prevY: number;
   prevTime: number;
   baselineY: number;
   smoothedScale: number;
   smoothedVelocity: number;
-  peakVelocity: number;
-  jumpThreshold: number;
+  // Head lift tracking
+  prevHeadOffset: number;
+  headBaselineOffset: number;
+  smoothedHeadVelocity: number;
+  // Hand flick tracking
+  prevWristY: number;
+  smoothedWristVelocity: number;
+  // Hand pinch hysteresis
+  wasPinching: boolean;
+  // Common timing & threshold
   lastPredictionTime: number;
   lastJumpTriggerTime: number;
-  isBodyDucking: boolean;
+  isPoseDucking: boolean;
 }
 
 interface WorldMetrics {
@@ -53,6 +66,7 @@ interface GameEngineState {
   cloudSpawnTimer: number;
   animationId: number;
   visionAnimationId: number;
+  micAnimationId: number;
   dino: DinoEntity;
   hasStarted: boolean;
   cameraReady: boolean;
@@ -87,10 +101,66 @@ interface DinoEntity {
 
 const HIGH_SCORE_STORAGE_KEY = 'dino_jump_high_score_v1';
 
-const SENSITIVITY_THRESHOLDS: Record<SensitivityLevel, number> = {
+const CONTROL_MODES: Array<{
+  id: ControlMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    id: 'pinch',
+    label: 'Thumb Pinch',
+    hint: 'Close thumb & index finger together to jump · Make a fist to duck',
+  },
+  {
+    id: 'head',
+    label: 'Head Nod',
+    hint: 'Quickly lift/nod your head up to jump · Tilt head down to duck',
+  },
+  {
+    id: 'hand',
+    label: 'Hand Flick',
+    hint: 'Flick either hand upward from your desk or lap to jump',
+  },
+  {
+    id: 'body',
+    label: 'Body Jump',
+    hint: 'Jump in real life to leap · Squat down to duck',
+  },
+  {
+    id: 'voice',
+    label: 'Clap / Voice',
+    hint: 'Clap, snap, or say "Jump!" into your mic — no camera needed',
+  },
+];
+
+const BODY_THRESHOLDS: Record<SensitivityLevel, number> = {
   low: 2.8,
   medium: 2.0,
   high: 1.4,
+};
+
+const PINCH_THRESHOLDS: Record<SensitivityLevel, number> = {
+  low: 0.28,
+  medium: 0.36,
+  high: 0.45,
+};
+
+const HEAD_THRESHOLDS: Record<SensitivityLevel, number> = {
+  low: 1.35,
+  medium: 0.95,
+  high: 0.65,
+};
+
+const WRIST_THRESHOLDS: Record<SensitivityLevel, number> = {
+  low: 3.4,
+  medium: 2.4,
+  high: 1.6,
+};
+
+const MIC_THRESHOLDS: Record<SensitivityLevel, number> = {
+  low: 0.24,
+  medium: 0.14,
+  high: 0.08,
 };
 
 const GAME_COLORS = {
@@ -237,7 +307,7 @@ const SoundSynth = {
   },
 };
 
-// --- GAME ENTITIES (PROPERLY SHAPED) ---
+// --- GAME ENTITIES ---
 
 class CloudDetail {
   active = false;
@@ -325,7 +395,6 @@ class Obstacle {
     this.width = 42;
     this.height = 28;
     this.x = startX;
-    // High ptero hovers at head-height so ducking clears it; low ptero skims ground so jumping clears it
     this.groundOffset = high ? 62 : 34;
     this.y = groundY - this.groundOffset;
     this.wingTimer = 0;
@@ -357,19 +426,14 @@ class Obstacle {
     ctx.fillStyle = GAME_COLORS.PRIMARY;
 
     if (this.kind === 'ptero') {
-      // Sculpted pixel pterodactyl
-      // Beak & head
       ctx.fillRect(ix, iy + 10, 10, 4);
       ctx.fillRect(ix + 6, iy + 6, 10, 6);
-      ctx.fillRect(ix + 12, iy + 4, 6, 4); // Crest
-      // Eye
+      ctx.fillRect(ix + 12, iy + 4, 6, 4);
       ctx.fillStyle = GAME_COLORS.WHITE;
       ctx.fillRect(ix + 9, iy + 8, 2, 2);
       ctx.fillStyle = GAME_COLORS.PRIMARY;
-      // Body & tail
       ctx.fillRect(ix + 14, iy + 12, 18, 8);
       ctx.fillRect(ix + 32, iy + 14, 10, 4);
-      // Flapping wings
       if (this.wingUp) {
         ctx.fillRect(ix + 16, iy, 12, 12);
         ctx.fillRect(ix + 18, iy - 4, 6, 4);
@@ -380,17 +444,14 @@ class Obstacle {
       return;
     }
 
-    // Properly shaped multi-segment cactus with rounded tips & arms
     const w = this.width;
     const h = this.height;
     const stemW = Math.max(6, Math.floor(w * 0.34));
     const stemX = ix + Math.floor((w - stemW) / 2);
 
-    // Center trunk with tapered crown
     ctx.fillRect(stemX + 1, iy, stemW - 2, 3);
     ctx.fillRect(stemX, iy + 3, stemW, h - 3);
 
-    // Left arm
     const leftArmW = Math.max(4, Math.floor(w * 0.24));
     const leftArmTop = iy + Math.floor(h * 0.24);
     const leftArmJoin = iy + Math.floor(h * 0.52);
@@ -398,7 +459,6 @@ class Obstacle {
     ctx.fillRect(ix, leftArmTop + 2, leftArmW, leftArmJoin - leftArmTop);
     ctx.fillRect(ix + leftArmW, leftArmJoin - 4, stemX - (ix + leftArmW) + 1, 5);
 
-    // Right arm (staggered higher/lower for organic silhouette)
     const rightArmW = Math.max(4, Math.floor(w * 0.24));
     const rightArmX = ix + w - rightArmW;
     const rightArmTop = iy + Math.floor(h * 0.16);
@@ -417,7 +477,6 @@ const getFromPool = <T extends { active: boolean }>(pool: T[], factory: () => T)
   return newItem;
 };
 
-// Sculpted Chrome-Dino-inspired T-Rex body with standing, running, jumping, ducking, and crashed shapes
 const createDino = (groundY: number): DinoEntity => ({
   x: 44,
   y: groundY - 48,
@@ -471,25 +530,18 @@ const createDino = (groundY: number): DinoEntity => ({
     ctx.fillStyle = GAME_COLORS.PRIMARY_DARK;
 
     if (this.ducking && !crashed) {
-      // --- DUCKING / CROUCHING T-REX SHAPE (56 x 30) ---
-      // Tapered tail
       ctx.fillRect(ix, iy + 6, 6, 4);
       ctx.fillRect(ix + 4, iy + 8, 10, 6);
-      // Streamlined horizontal back & torso
       ctx.fillRect(ix + 12, iy + 6, 22, 14);
       ctx.fillRect(ix + 16, iy + 4, 16, 4);
-      // Tiny tucked arm
       ctx.fillRect(ix + 32, iy + 18, 5, 3);
       ctx.fillRect(ix + 35, iy + 19, 2, 4);
-      // Forward-thrust head, snout & jaw
       ctx.fillRect(ix + 34, iy + 2, 18, 11);
       ctx.fillRect(ix + 36, iy, 14, 3);
       ctx.fillRect(ix + 36, iy + 13, 14, 4);
-      // Eye
       ctx.fillStyle = GAME_COLORS.WHITE;
       ctx.fillRect(ix + 42, iy + 4, 3, 3);
       ctx.fillStyle = GAME_COLORS.PRIMARY_DARK;
-      // Alternating running legs
       if (this.legState) {
         ctx.fillRect(ix + 16, iy + 20, 5, 10);
         ctx.fillRect(ix + 16, iy + 28, 8, 2);
@@ -504,14 +556,11 @@ const createDino = (groundY: number): DinoEntity => ({
       return;
     }
 
-    // --- UPRIGHT T-REX SHAPE (44 x 48) ---
-    // Head: rounded cranium, snout, and stepped jaw
     ctx.fillRect(ix + 22, iy, 18, 2);
     ctx.fillRect(ix + 20, iy + 2, 22, 11);
     ctx.fillRect(ix + 20, iy + 13, 10, 4);
-    ctx.fillRect(ix + 30, iy + 14, 9, 3); // Lower jaw
+    ctx.fillRect(ix + 30, iy + 14, 9, 3);
 
-    // Eye (wide startled square on crash)
     ctx.fillStyle = GAME_COLORS.WHITE;
     if (crashed) {
       ctx.fillRect(ix + 25, iy + 4, 5, 5);
@@ -522,37 +571,29 @@ const createDino = (groundY: number): DinoEntity => ({
     }
     ctx.fillStyle = GAME_COLORS.PRIMARY_DARK;
 
-    // Neck & curved hunched back
     ctx.fillRect(ix + 16, iy + 14, 12, 8);
-    // Main torso & rounded chest/belly
     ctx.fillRect(ix + 10, iy + 20, 18, 16);
     ctx.fillRect(ix + 12, iy + 18, 14, 4);
     ctx.fillRect(ix + 14, iy + 34, 12, 3);
 
-    // Upward-curving tapered tail
     ctx.fillRect(ix + 6, iy + 22, 6, 11);
     ctx.fillRect(ix + 3, iy + 20, 5, 9);
     ctx.fillRect(ix, iy + 16, 4, 8);
 
-    // Tiny T-Rex forelimb with claw
     ctx.fillRect(ix + 28, iy + 22, 6, 3);
     ctx.fillRect(ix + 32, iy + 24, 2, 4);
 
-    // Muscular thighs + alternating legs & feet
     if (!this.grounded) {
-      // Tucked jump stance
       ctx.fillRect(ix + 12, iy + 36, 6, 8);
       ctx.fillRect(ix + 12, iy + 43, 8, 2);
       ctx.fillRect(ix + 22, iy + 36, 6, 8);
       ctx.fillRect(ix + 22, iy + 43, 8, 2);
     } else if (this.legState) {
-      // Left leg extended, right leg lifted
       ctx.fillRect(ix + 12, iy + 36, 6, 12);
       ctx.fillRect(ix + 12, iy + 46, 9, 2);
       ctx.fillRect(ix + 22, iy + 36, 6, 7);
       ctx.fillRect(ix + 22, iy + 41, 8, 2);
     } else {
-      // Left leg lifted, right leg extended
       ctx.fillRect(ix + 12, iy + 36, 6, 7);
       ctx.fillRect(ix + 12, iy + 41, 8, 2);
       ctx.fillRect(ix + 22, iy + 36, 6, 12);
@@ -601,7 +642,7 @@ const createDino = (groundY: number): DinoEntity => ({
   },
 });
 
-// --- HUMAN BODY POSE SHAPING HELPERS ---
+// --- VISION SHAPING HELPERS ---
 
 const isLandmarkVisible = (lm?: Landmark, minVis = 0.42): lm is Landmark => {
   if (!lm) return false;
@@ -651,7 +692,8 @@ const drawBodyShape = (
   w: number,
   h: number,
   isJumpingFlash: boolean,
-  isDucking: boolean
+  isDucking: boolean,
+  mode: ControlMode
 ): TrackingQuality => {
   const nose = landmarks[0];
   const leftEar = landmarks[7];
@@ -695,7 +737,6 @@ const drawBodyShape = (
       : 'rgba(245, 158, 11, 0.20)';
   const limbColor = isJumpingFlash ? '#86efac' : isDucking ? '#bae6fd' : '#fde68a';
 
-  // 1. Torso Polygon Shaping (Shoulders -> Hips)
   if (hasHips) {
     ctx.beginPath();
     ctx.moveTo(leftShoulder.x * w, leftShoulder.y * h);
@@ -709,7 +750,6 @@ const drawBodyShape = (
     ctx.strokeStyle = primaryStroke;
     ctx.stroke();
 
-    // Spine / Core axis
     const midShoulderX = ((leftShoulder.x + rightShoulder.x) / 2) * w;
     const midShoulderY = ((leftShoulder.y + rightShoulder.y) / 2) * h;
     const midHipX = ((leftHip.x + rightHip.x) / 2) * w;
@@ -721,11 +761,9 @@ const drawBodyShape = (
     ctx.strokeStyle = primaryStroke;
     ctx.stroke();
   } else {
-    // Upper-body collar & chest triangle fallback
     drawSegment(ctx, leftShoulder, rightShoulder, w, h, limbThickness * 0.85, primaryStroke);
   }
 
-  // 2. Head & Neck Shaping
   const neckX = ((leftShoulder.x + rightShoulder.x) / 2) * w;
   const neckY = ((leftShoulder.y + rightShoulder.y) / 2) * h;
 
@@ -739,7 +777,6 @@ const drawBodyShape = (
     const headCenterX = nose.x * w;
     const headCenterY = nose.y * h - headRadiusY * 0.1;
 
-    // Neck stem
     ctx.beginPath();
     ctx.moveTo(neckX, neckY);
     ctx.lineTo(headCenterX, headCenterY + headRadiusY * 0.65);
@@ -748,22 +785,32 @@ const drawBodyShape = (
     ctx.strokeStyle = primaryStroke;
     ctx.stroke();
 
-    // Sculpted head oval
     ctx.beginPath();
     ctx.ellipse(headCenterX, headCenterY, headRadiusX, headRadiusY, 0, 0, Math.PI * 2);
-    ctx.fillStyle = torsoFill;
+    ctx.fillStyle = mode === 'head' ? 'rgba(245, 158, 11, 0.32)' : torsoFill;
     ctx.fill();
-    ctx.lineWidth = Math.max(2, limbThickness * 0.45);
+    ctx.lineWidth = Math.max(2, limbThickness * (mode === 'head' ? 0.65 : 0.45));
     ctx.strokeStyle = primaryStroke;
     ctx.stroke();
+
+    if (mode === 'head') {
+      drawJoint(ctx, nose, w, h, jointRadius * 1.15, primaryStroke, '#ffffff');
+    }
   }
 
-  // 3. Arms Shaping (Upper arm + Forearm)
   if (isLandmarkVisible(leftElbow)) {
     drawSegment(ctx, leftShoulder, leftElbow, w, h, limbThickness * 0.85, limbColor);
     if (isLandmarkVisible(leftWrist)) {
       drawSegment(ctx, leftElbow, leftWrist, w, h, limbThickness * 0.72, limbColor);
-      drawJoint(ctx, leftWrist, w, h, jointRadius * 0.85, primaryStroke, '#ffffff');
+      drawJoint(
+        ctx,
+        leftWrist,
+        w,
+        h,
+        mode === 'hand' ? jointRadius * 1.5 : jointRadius * 0.85,
+        primaryStroke,
+        '#ffffff'
+      );
     }
     drawJoint(ctx, leftElbow, w, h, jointRadius * 0.85, limbColor, primaryStroke);
   }
@@ -771,12 +818,19 @@ const drawBodyShape = (
     drawSegment(ctx, rightShoulder, rightElbow, w, h, limbThickness * 0.85, limbColor);
     if (isLandmarkVisible(rightWrist)) {
       drawSegment(ctx, rightElbow, rightWrist, w, h, limbThickness * 0.72, limbColor);
-      drawJoint(ctx, rightWrist, w, h, jointRadius * 0.85, primaryStroke, '#ffffff');
+      drawJoint(
+        ctx,
+        rightWrist,
+        w,
+        h,
+        mode === 'hand' ? jointRadius * 1.5 : jointRadius * 0.85,
+        primaryStroke,
+        '#ffffff'
+      );
     }
     drawJoint(ctx, rightElbow, w, h, jointRadius * 0.85, limbColor, primaryStroke);
   }
 
-  // 4. Legs & Feet Shaping
   let hasLegs = false;
   if (hasHips) {
     if (isLandmarkVisible(leftKnee)) {
@@ -808,11 +862,96 @@ const drawBodyShape = (
     drawJoint(ctx, rightHip, w, h, jointRadius, primaryStroke, '#ffffff');
   }
 
-  // Shoulder anchor joints
   drawJoint(ctx, leftShoulder, w, h, jointRadius * 1.05, primaryStroke, '#ffffff');
   drawJoint(ctx, rightShoulder, w, h, jointRadius * 1.05, primaryStroke, '#ffffff');
 
   return hasHips && hasLegs ? 'full' : 'upper';
+};
+
+const HAND_CHAINS: number[][] = [
+  [0, 1, 2, 3, 4],
+  [0, 5, 6, 7, 8],
+  [0, 9, 10, 11, 12],
+  [0, 13, 14, 15, 16],
+  [0, 17, 18, 19, 20],
+];
+
+const drawHandShape = (
+  ctx: CanvasRenderingContext2D,
+  lm: Landmark[],
+  w: number,
+  h: number,
+  isPinching: boolean,
+  isFist: boolean
+) => {
+  const palmPx = Math.hypot((lm[0].x - lm[9].x) * w, (lm[0].y - lm[9].y) * h);
+  const boneW = Math.max(2.5, Math.min(8, palmPx * 0.08));
+  const nodeR = Math.max(3, Math.min(6, palmPx * 0.055));
+
+  const primary = isPinching ? '#22c55e' : isFist ? '#38bdf8' : '#f59e0b';
+  const fill = isPinching
+    ? 'rgba(34, 197, 94, 0.26)'
+    : isFist
+      ? 'rgba(56, 189, 248, 0.24)'
+      : 'rgba(245, 158, 11, 0.18)';
+  const boneColor = isPinching ? '#86efac' : isFist ? '#bae6fd' : '#fde68a';
+
+  // Sculpted palm polygon
+  const palmIndices = [0, 1, 5, 9, 13, 17];
+  ctx.beginPath();
+  palmIndices.forEach((idx, i) => {
+    const px = lm[idx].x * w;
+    const py = lm[idx].y * h;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.5, boneW * 0.5);
+  ctx.strokeStyle = primary;
+  ctx.stroke();
+
+  // Finger bone chains
+  HAND_CHAINS.forEach((chain) => {
+    for (let i = 0; i < chain.length - 1; i++) {
+      drawSegment(ctx, lm[chain[i]], lm[chain[i + 1]], w, h, boneW * 0.85, boneColor);
+    }
+  });
+
+  // Joints
+  for (let i = 0; i < lm.length; i++) {
+    const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
+    drawJoint(
+      ctx,
+      lm[i],
+      w,
+      h,
+      isTip ? nodeR * 1.15 : nodeR * 0.75,
+      isTip ? primary : boneColor,
+      '#ffffff'
+    );
+  }
+
+  // Highlight pinch bridge between Thumb Tip (4) & Index Tip (8)
+  const thumb = lm[4];
+  const index = lm[8];
+  ctx.beginPath();
+  ctx.setLineDash([4, 4]);
+  ctx.moveTo(thumb.x * w, thumb.y * h);
+  ctx.lineTo(index.x * w, index.y * h);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = isPinching ? '#22c55e' : '#ffffff';
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const midX = ((thumb.x + index.x) / 2) * w;
+  const midY = ((thumb.y + index.y) / 2) * h;
+  ctx.beginPath();
+  ctx.arc(midX, midY, Math.max(8, palmPx * 0.14), 0, Math.PI * 2);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = isPinching ? '#22c55e' : 'rgba(255,255,255,0.6)';
+  ctx.stroke();
 };
 
 // --- COMPONENT ---
@@ -823,15 +962,26 @@ const DinoGame: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micAnalyserRef = useRef<{
+    ctx: AudioContext;
+    analyser: AnalyserNode;
+    data: Uint8Array<ArrayBuffer>;
+    noiseFloor: number;
+  } | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [handModelLoading, setHandModelLoading] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [sensorError, setSensorError] = useState<string | null>(null);
   const [showVision, setShowVision] = useState(true);
+  const [controlMode, setControlMode] = useState<ControlMode>('pinch');
   const [gameRunning, setGameRunning] = useState(false);
   const [canRestart, setCanRestart] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [micReady, setMicReady] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('medium');
@@ -850,6 +1000,8 @@ const DinoGame: React.FC = () => {
   });
 
   const mutedRef = useRef(false);
+  const controlModeRef = useRef<ControlMode>('pinch');
+  const sensitivityRef = useRef<SensitivityLevel>('medium');
   const jumpFlashTimeoutRef = useRef<number | null>(null);
 
   const engineRef = useRef<GameEngineState>({
@@ -867,6 +1019,7 @@ const DinoGame: React.FC = () => {
     cloudSpawnTimer: 0,
     animationId: 0,
     visionAnimationId: 0,
+    micAnimationId: 0,
     dino: createDino(246),
     hasStarted: false,
     cameraReady: false,
@@ -876,19 +1029,26 @@ const DinoGame: React.FC = () => {
   });
 
   const visionRef = useRef<VisionState>({
+    visionFileset: null,
     poseLandmarker: null,
+    handLandmarker: null,
     lastVideoTime: -1,
-    results: undefined,
+    poseResults: undefined,
+    handResults: undefined,
     prevY: 0,
     prevTime: 0,
     baselineY: 0,
     smoothedScale: 0.25,
     smoothedVelocity: 0,
-    peakVelocity: 0,
-    jumpThreshold: SENSITIVITY_THRESHOLDS.medium,
+    prevHeadOffset: 0,
+    headBaselineOffset: 0,
+    smoothedHeadVelocity: 0,
+    prevWristY: 0,
+    smoothedWristVelocity: 0,
+    wasPinching: false,
     lastPredictionTime: 0,
     lastJumpTriggerTime: 0,
-    isBodyDucking: false,
+    isPoseDucking: false,
   });
 
   useEffect(() => {
@@ -896,7 +1056,17 @@ const DinoGame: React.FC = () => {
   }, [isMuted]);
 
   useEffect(() => {
-    visionRef.current.jumpThreshold = SENSITIVITY_THRESHOLDS[sensitivity];
+    controlModeRef.current = controlMode;
+    visionRef.current.isPoseDucking = false;
+    visionRef.current.wasPinching = false;
+    visionRef.current.prevTime = 0;
+    visionRef.current.baselineY = 0;
+    visionRef.current.headBaselineOffset = 0;
+    setDuckActive(engineRef.current.manualDucking);
+  }, [controlMode]);
+
+  useEffect(() => {
+    sensitivityRef.current = sensitivity;
   }, [sensitivity]);
 
   // --- RESPONSIVE CANVAS SIZING & IDLE RENDER ---
@@ -907,14 +1077,12 @@ const DinoGame: React.FC = () => {
     ctx.fillStyle = GAME_COLORS.WHITE;
     ctx.fillRect(0, 0, width, height);
 
-    // Clouds
     for (let i = 0; i < engine.cloudPool.length; i++) {
       if (engine.cloudPool[i].active) {
         engine.cloudPool[i].draw(ctx);
       }
     }
 
-    // Horizon line
     ctx.strokeStyle = GAME_COLORS.GROUND;
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -922,24 +1090,20 @@ const DinoGame: React.FC = () => {
     ctx.lineTo(width, groundY);
     ctx.stroke();
 
-    // Ground pebbles
     for (let i = 0; i < engine.groundPool.length; i++) {
       if (engine.groundPool[i].active) {
         engine.groundPool[i].draw(ctx, groundY);
       }
     }
 
-    // Obstacles
     for (let i = 0; i < engine.obstaclePool.length; i++) {
       if (engine.obstaclePool[i].active) {
         engine.obstaclePool[i].draw(ctx);
       }
     }
 
-    // Dino
     engine.dino.draw(ctx, engine.crashed);
 
-    // Crisp HUD Score inside canvas (top-right)
     const currentPoints = Math.floor(engine.score / 10);
     const displayHi = Math.max(engine.highScore, currentPoints);
     const currentDisplay = String(currentPoints).padStart(5, '0');
@@ -997,7 +1161,6 @@ const DinoGame: React.FC = () => {
 
   useEffect(() => {
     const engine = engineRef.current;
-    // Seed initial ground & clouds for crisp first-paint stage
     for (let x = 0; x < 800; x += 38 + Math.random() * 60) {
       const detail = getFromPool(engine.groundPool, () => new GroundDetail());
       detail.spawn(x);
@@ -1025,7 +1188,6 @@ const DinoGame: React.FC = () => {
     const { width, groundY } = engine.world;
     const scoreSteps = Math.floor(engine.score / 10);
 
-    // Introduce flying pterodactyls after 150 points (~22% chance)
     if (scoreSteps >= 150 && Math.random() < 0.24) {
       const ptero = getFromPool(engine.obstaclePool, () => new Obstacle());
       ptero.spawnPtero(width + 10, groundY, Math.random() > 0.45);
@@ -1116,7 +1278,6 @@ const DinoGame: React.FC = () => {
       const { width, height, groundY } = engine.world;
       ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
 
-      // Update clouds & ground
       spawnDetails(dt);
       for (let i = 0; i < engine.cloudPool.length; i++) {
         if (engine.cloudPool[i].active) engine.cloudPool[i].update(dt, engine.gameSpeed);
@@ -1125,15 +1286,13 @@ const DinoGame: React.FC = () => {
         if (engine.groundPool[i].active) engine.groundPool[i].update(dt, engine.gameSpeed);
       }
 
-      // Sync crouch from keyboard/touch OR body pose
-      const shouldDuck = engine.manualDucking || visionRef.current.isBodyDucking;
+      const shouldDuck = engine.manualDucking || visionRef.current.isPoseDucking;
       engine.dino.setDucking(shouldDuck, groundY);
 
       engine.dino.update(dt, groundY, () => {
         if (!mutedRef.current) SoundSynth.playStep();
       });
 
-      // Obstacles & collision
       spawnObstacle(dt);
       const dino = engine.dino;
       const padX = 9;
@@ -1229,10 +1388,9 @@ const DinoGame: React.FC = () => {
 
   const setManualDuck = useCallback((duck: boolean) => {
     engineRef.current.manualDucking = duck;
-    setDuckActive(duck);
+    setDuckActive(duck || visionRef.current.isPoseDucking);
   }, []);
 
-  // Keyboard controls (Space / Up to jump/start, Down / S to duck)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
@@ -1257,14 +1415,71 @@ const DinoGame: React.FC = () => {
     };
   }, [handleJumpSignal, setManualDuck]);
 
-  // --- VISION & BODY POSE TRACKING ---
+  // --- HAND LANDMARKER LAZY LOADER ---
+
+  const ensureHandLandmarker = useCallback(async () => {
+    if (visionRef.current.handLandmarker || !visionRef.current.visionFileset) return;
+    setHandModelLoading(true);
+    try {
+      // @ts-ignore
+      const { HandLandmarker } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/+esm');
+      try {
+        visionRef.current.handLandmarker = await HandLandmarker.createFromOptions(
+          visionRef.current.visionFileset,
+          {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 1,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
+          }
+        );
+      } catch {
+        visionRef.current.handLandmarker = await HandLandmarker.createFromOptions(
+          visionRef.current.visionFileset,
+          {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+              delegate: 'CPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 1,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
+          }
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      setSensorError('Hand tracking AI failed to load. Try Head Nod, Hand Flick, or Touch.');
+    } finally {
+      setHandModelLoading(false);
+    }
+  }, []);
+
+  // --- VISION & MULTI-MODE DETECTION LOOP ---
 
   const predictWebcam = useCallback(() => {
     const video = videoRef.current;
     const outCanvas = outputCanvasRef.current;
     const engine = engineRef.current;
+    const mode = controlModeRef.current;
 
-    if (!video || !outCanvas || !visionRef.current.poseLandmarker) {
+    if (mode === 'voice') {
+      return;
+    }
+
+    const activeModel =
+      mode === 'pinch' ? visionRef.current.handLandmarker : visionRef.current.poseLandmarker;
+
+    if (!video || !outCanvas || !activeModel) {
       engine.visionAnimationId = requestAnimationFrame(predictWebcam);
       return;
     }
@@ -1295,16 +1510,86 @@ const DinoGame: React.FC = () => {
     let didUpdate = false;
     if (video.readyState >= 2 && state.lastVideoTime !== video.currentTime) {
       state.lastVideoTime = video.currentTime;
-      state.results = state.poseLandmarker.detectForVideo(video, now);
+      if (mode === 'pinch') {
+        state.handResults = activeModel.detectForVideo(video, now);
+      } else {
+        state.poseResults = activeModel.detectForVideo(video, now);
+      }
       didUpdate = true;
     }
 
     outCtx.clearRect(0, 0, outCanvas.width, outCanvas.height);
+    const sens = sensitivityRef.current;
 
-    const landmarks = state.results?.landmarks?.[0];
+    // --- MODE A: THUMB PINCH & FIST (HandLandmarker) ---
+    if (mode === 'pinch') {
+      const hand = state.handResults?.landmarks?.[0];
+      if (hand && hand.length >= 21) {
+        const palmSize = Math.max(
+          0.04,
+          Math.hypot(hand[0].x - hand[9].x, hand[0].y - hand[9].y)
+        );
+        const thumbToIndex = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y) / palmSize;
+        const thumbToMid = Math.hypot(hand[4].x - hand[12].x, hand[4].y - hand[12].y) / palmSize;
+        const pinchRatio = Math.min(thumbToIndex, thumbToMid * 1.08);
+
+        // Detect closed fist (middle, ring, pinky curled toward wrist)
+        const isCurled = (tipIdx: number, mcpIdx: number) => {
+          const tipDist = Math.hypot(hand[tipIdx].x - hand[0].x, hand[tipIdx].y - hand[0].y);
+          const mcpDist = Math.hypot(hand[mcpIdx].x - hand[0].x, hand[mcpIdx].y - hand[0].y);
+          return tipDist < mcpDist * 1.15;
+        };
+        const curledCount =
+          (isCurled(12, 9) ? 1 : 0) + (isCurled(16, 13) ? 1 : 0) + (isCurled(20, 17) ? 1 : 0);
+        const isFist = curledCount >= 3 && isCurled(8, 5);
+
+        const closeThresh = PINCH_THRESHOLDS[sens];
+        const releaseThresh = closeThresh + 0.14;
+
+        if (didUpdate) {
+          if (isFist) {
+            state.wasPinching = false;
+            if (!state.isPoseDucking) {
+              state.isPoseDucking = true;
+              setDuckActive(true);
+            }
+          } else {
+            if (state.isPoseDucking) {
+              state.isPoseDucking = false;
+              setDuckActive(engine.manualDucking);
+            }
+            if (!state.wasPinching && pinchRatio < closeThresh) {
+              state.wasPinching = true;
+              handleJumpSignal();
+            } else if (state.wasPinching && pinchRatio > releaseThresh) {
+              state.wasPinching = false;
+            }
+          }
+        }
+
+        drawHandShape(outCtx, hand, outCanvas.width, outCanvas.height, state.wasPinching, isFist);
+        setTrackingQuality('hand');
+      } else {
+        setTrackingQuality('none');
+        state.wasPinching = false;
+        if (state.isPoseDucking) {
+          state.isPoseDucking = false;
+          setDuckActive(engine.manualDucking);
+        }
+      }
+
+      engine.visionAnimationId = requestAnimationFrame(predictWebcam);
+      return;
+    }
+
+    // --- MODES B / C / D: BODY JUMP, HEAD NOD, HAND FLICK (PoseLandmarker) ---
+    const landmarks = state.poseResults?.landmarks?.[0];
     if (landmarks && landmarks.length > 24) {
+      const nose = landmarks[0];
       const leftShoulder = landmarks[11];
       const rightShoulder = landmarks[12];
+      const leftWrist = landmarks[15];
+      const rightWrist = landmarks[16];
       const leftHip = landmarks[23];
       const rightHip = landmarks[24];
 
@@ -1313,63 +1598,104 @@ const DinoGame: React.FC = () => {
 
       if (hasShoulders && didUpdate) {
         const midShoulderY = (leftShoulder.y + rightShoulder.y) / 2;
-        const shoulderDist = Math.hypot(
-          leftShoulder.x - rightShoulder.x,
-          leftShoulder.y - rightShoulder.y
+        const shoulderDist = Math.max(
+          0.04,
+          Math.hypot(leftShoulder.x - rightShoulder.x, leftShoulder.y - rightShoulder.y)
         );
-
-        let rawScale = shoulderDist * 1.65;
-        let trackedY = midShoulderY;
-
-        if (hasHips) {
-          const midHipY = (leftHip.y + rightHip.y) / 2;
-          const torsoLen = Math.abs(midHipY - midShoulderY);
-          if (torsoLen > 0.06) {
-            rawScale = torsoLen;
-          }
-          trackedY = midShoulderY * 0.65 + midHipY * 0.35;
-        }
-
-        state.smoothedScale = state.smoothedScale * 0.8 + Math.max(0.05, rawScale) * 0.2;
-
         const currentTime = video.currentTime;
-        let currentVelocity = 0;
+        const dt = state.prevTime > 0 && currentTime > state.prevTime
+          ? Math.min(currentTime - state.prevTime, 0.2)
+          : 0;
 
-        if (state.prevTime > 0 && currentTime > state.prevTime) {
-          const dt = Math.min(currentTime - state.prevTime, 0.2);
+        if (mode === 'body') {
+          let rawScale = shoulderDist * 1.65;
+          let trackedY = midShoulderY;
+
+          if (hasHips) {
+            const midHipY = (leftHip.y + rightHip.y) / 2;
+            const torsoLen = Math.abs(midHipY - midShoulderY);
+            if (torsoLen > 0.06) rawScale = torsoLen;
+            trackedY = midShoulderY * 0.65 + midHipY * 0.35;
+          }
+
+          state.smoothedScale = state.smoothedScale * 0.8 + Math.max(0.05, rawScale) * 0.2;
+          let currentVelocity = 0;
           if (dt > 0.005) {
-            const dy = state.prevY - trackedY;
-            currentVelocity = dy / state.smoothedScale / dt;
+            currentVelocity = (state.prevY - trackedY) / state.smoothedScale / dt;
+          }
+
+          state.smoothedVelocity = state.smoothedVelocity * 0.45 + currentVelocity * 0.55;
+          if (state.baselineY === 0) {
+            state.baselineY = trackedY;
+          } else if (Math.abs(state.smoothedVelocity) < 0.7 && !state.isPoseDucking) {
+            state.baselineY = state.baselineY * 0.96 + trackedY * 0.04;
+          }
+          state.prevY = trackedY;
+
+          if (state.smoothedVelocity > BODY_THRESHOLDS[sens]) {
+            state.isPoseDucking = false;
+            setDuckActive(engine.manualDucking);
+            handleJumpSignal();
+          } else {
+            const isSquatting = trackedY - state.baselineY > state.smoothedScale * 0.24;
+            if (isSquatting !== state.isPoseDucking) {
+              state.isPoseDucking = isSquatting;
+              setDuckActive(isSquatting || engine.manualDucking);
+            }
+          }
+        } else if (mode === 'head' && isLandmarkVisible(nose)) {
+          // Head lift relative to shoulders (positive = head higher above shoulders)
+          const headOffset = (midShoulderY - nose.y) / shoulderDist;
+          let headVel = 0;
+          if (dt > 0.005 && state.prevHeadOffset !== 0) {
+            headVel = (headOffset - state.prevHeadOffset) / dt;
+          }
+          state.smoothedHeadVelocity = state.smoothedHeadVelocity * 0.4 + headVel * 0.6;
+
+          if (state.headBaselineOffset === 0) {
+            state.headBaselineOffset = headOffset;
+          } else if (Math.abs(state.smoothedHeadVelocity) < 0.4 && !state.isPoseDucking) {
+            state.headBaselineOffset = state.headBaselineOffset * 0.96 + headOffset * 0.04;
+          }
+          state.prevHeadOffset = headOffset;
+
+          if (state.smoothedHeadVelocity > HEAD_THRESHOLDS[sens]) {
+            state.isPoseDucking = false;
+            setDuckActive(engine.manualDucking);
+            handleJumpSignal();
+          } else {
+            const isBowing = state.headBaselineOffset - headOffset > 0.22;
+            if (isBowing !== state.isPoseDucking) {
+              state.isPoseDucking = isBowing;
+              setDuckActive(isBowing || engine.manualDucking);
+            }
+          }
+        } else if (mode === 'hand') {
+          const leftVis = isLandmarkVisible(leftWrist, 0.35);
+          const rightVis = isLandmarkVisible(rightWrist, 0.35);
+
+          if (leftVis || rightVis) {
+            const activeWristY =
+              leftVis && rightVis
+                ? Math.min(leftWrist.y, rightWrist.y)
+                : leftVis
+                  ? leftWrist.y
+                  : rightWrist.y;
+
+            let wristVel = 0;
+            if (dt > 0.005 && state.prevWristY > 0) {
+              wristVel = (state.prevWristY - activeWristY) / shoulderDist / dt;
+            }
+            state.smoothedWristVelocity = state.smoothedWristVelocity * 0.4 + wristVel * 0.6;
+            state.prevWristY = activeWristY;
+
+            if (state.smoothedWristVelocity > WRIST_THRESHOLDS[sens]) {
+              handleJumpSignal();
+            }
           }
         }
 
-        state.smoothedVelocity = state.smoothedVelocity * 0.45 + currentVelocity * 0.55;
-        state.peakVelocity = Math.max(state.smoothedVelocity, state.peakVelocity * 0.94);
-
-        // Track standing baseline slowly when body isn't moving fast
-        if (state.baselineY === 0) {
-          state.baselineY = trackedY;
-        } else if (Math.abs(state.smoothedVelocity) < 0.7 && !state.isBodyDucking) {
-          state.baselineY = state.baselineY * 0.96 + trackedY * 0.04;
-        }
-
-        state.prevY = trackedY;
         state.prevTime = currentTime;
-
-        // Detect jump (sharp upward displacement)
-        if (state.smoothedVelocity > state.jumpThreshold) {
-          state.isBodyDucking = false;
-          setDuckActive(false);
-          handleJumpSignal();
-        } else {
-          // Detect crouch/squat (hips/shoulders drop visibly below standing baseline)
-          const crouchOffset = trackedY - state.baselineY;
-          const isSquatting = crouchOffset > state.smoothedScale * 0.24;
-          if (isSquatting !== state.isBodyDucking) {
-            state.isBodyDucking = isSquatting;
-            setDuckActive(isSquatting);
-          }
-        }
       }
 
       const quality = drawBodyShape(
@@ -1378,35 +1704,125 @@ const DinoGame: React.FC = () => {
         outCanvas.width,
         outCanvas.height,
         jumpActive,
-        state.isBodyDucking
+        state.isPoseDucking,
+        mode
       );
       setTrackingQuality(quality);
     } else {
       setTrackingQuality('none');
-      if (state.isBodyDucking) {
-        state.isBodyDucking = false;
-        setDuckActive(false);
+      if (state.isPoseDucking) {
+        state.isPoseDucking = false;
+        setDuckActive(engine.manualDucking);
       }
     }
 
     engine.visionAnimationId = requestAnimationFrame(predictWebcam);
   }, [handleJumpSignal, jumpActive]);
 
+  // --- CAMERA & MICROPHONE MANAGEMENT ---
+
   const stopCameraStream = () => {
+    cancelAnimationFrame(engineRef.current.visionAnimationId);
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    setCameraReady(false);
+    engineRef.current.cameraReady = false;
   };
+
+  const stopMicStream = () => {
+    cancelAnimationFrame(engineRef.current.micAnimationId);
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    if (micAnalyserRef.current) {
+      micAnalyserRef.current.ctx.close().catch(() => {});
+      micAnalyserRef.current = null;
+    }
+    setMicReady(false);
+    setMicLevel(0);
+  };
+
+  const runMicLoop = useCallback(() => {
+    const mic = micAnalyserRef.current;
+    if (!mic || controlModeRef.current !== 'voice') return;
+
+    mic.analyser.getByteTimeDomainData(mic.data);
+    let sumSq = 0;
+    for (let i = 0; i < mic.data.length; i++) {
+      const normalized = (mic.data[i] - 128) / 128;
+      sumSq += normalized * normalized;
+    }
+    const rms = Math.sqrt(sumSq / mic.data.length);
+    mic.noiseFloor = mic.noiseFloor * 0.96 + Math.min(rms, 0.08) * 0.04;
+    const delta = Math.max(0, rms - mic.noiseFloor);
+    const thresh = MIC_THRESHOLDS[sensitivityRef.current];
+
+    setMicLevel(Math.min(1, delta / (thresh * 1.4)));
+    setTrackingQuality('mic');
+
+    if (delta > thresh) {
+      handleJumpSignal();
+    }
+
+    engineRef.current.micAnimationId = requestAnimationFrame(runMicLoop);
+  }, [handleJumpSignal]);
+
+  const enableMic = useCallback(async () => {
+    SoundSynth.init();
+    setSensorError(null);
+    stopCameraStream();
+    stopMicStream();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      micStreamRef.current = stream;
+
+      const Win = window as ExtendedWindow;
+      const AudioCtx = window.AudioContext || Win.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
+
+      micAnalyserRef.current = {
+        ctx,
+        analyser,
+        data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+        noiseFloor: 0.02,
+      };
+
+      setMicReady(true);
+      setTrackingQuality('mic');
+      engineRef.current.micAnimationId = requestAnimationFrame(runMicLoop);
+    } catch (err) {
+      console.error(err);
+      setSensorError('Microphone access was blocked or unavailable. You can still use touch or keyboard.');
+    }
+  }, [runMicLoop]);
 
   const enableCam = useCallback(
     async (targetFacing: 'user' | 'environment' = facingMode) => {
       SoundSynth.init();
-      setCameraError(null);
-      if (!visionRef.current.poseLandmarker) return;
+      setSensorError(null);
+      stopMicStream();
 
-      stopCameraStream();
+      if (controlModeRef.current === 'pinch') {
+        await ensureHandLandmarker();
+      }
+      if (!visionRef.current.poseLandmarker && !visionRef.current.handLandmarker) return;
+
       cancelAnimationFrame(engineRef.current.visionAnimationId);
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -1433,11 +1849,27 @@ const DinoGame: React.FC = () => {
         }
       } catch (err) {
         console.error(err);
-        setCameraError('Camera access is blocked or unavailable. You can retry or play with touch/keyboard.');
+        setSensorError('Camera access is blocked or unavailable. Try Clap/Voice mode or Touch/Keyboard.');
       }
     },
-    [facingMode, predictWebcam]
+    [ensureHandLandmarker, facingMode, predictWebcam]
   );
+
+  const handleModeChange = async (nextMode: ControlMode) => {
+    setSensorError(null);
+    setControlMode(nextMode);
+
+    if (nextMode === 'voice') {
+      stopCameraStream();
+      setTrackingQuality('none');
+      return;
+    }
+
+    stopMicStream();
+    if (nextMode === 'pinch') {
+      await ensureHandLandmarker();
+    }
+  };
 
   const handleFlipCamera = () => {
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
@@ -1447,16 +1879,19 @@ const DinoGame: React.FC = () => {
     }
   };
 
+  // --- INITIALIZE MEDIAPIPE ---
+
   useEffect(() => {
     let active = true;
     const initMediaPipe = async () => {
       try {
         // @ts-ignore
-        const { PoseLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/+esm');
+        const { PoseLandmarker, HandLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/+esm');
 
         const vision = await FilesetResolver.forVisionTasks(
           'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm'
         );
+        visionRef.current.visionFileset = vision;
 
         try {
           visionRef.current.poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
@@ -1469,7 +1904,6 @@ const DinoGame: React.FC = () => {
             numPoses: 1,
           });
         } catch {
-          // Fallback cleanly to CPU delegate on mobile devices without WebGL/GPU support
           visionRef.current.poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
             baseOptions: {
               modelAssetPath:
@@ -1481,6 +1915,39 @@ const DinoGame: React.FC = () => {
           });
         }
 
+        // Preload HandLandmarker for default Thumb Pinch mode
+        try {
+          visionRef.current.handLandmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 1,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
+          });
+        } catch {
+          try {
+            visionRef.current.handLandmarker = await HandLandmarker.createFromOptions(vision, {
+              baseOptions: {
+                modelAssetPath:
+                  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+                delegate: 'CPU',
+              },
+              runningMode: 'VIDEO',
+              numHands: 1,
+              minHandDetectionConfidence: 0.5,
+              minHandPresenceConfidence: 0.5,
+              minTrackingConfidence: 0.5,
+            });
+          } catch {
+            // HandLandmarker can retry lazily if user selects pinch
+          }
+        }
+
         if (active) {
           setIsLoading(false);
         }
@@ -1488,7 +1955,7 @@ const DinoGame: React.FC = () => {
         console.error(err);
         if (active) {
           setIsLoading(false);
-          setModelError('Body tracking AI failed to load. You can still play with touch or keyboard.');
+          setModelError('AI tracking failed to load. You can still play with Clap/Voice, Touch, or Keyboard.');
         }
       }
     };
@@ -1499,25 +1966,45 @@ const DinoGame: React.FC = () => {
       active = false;
       cancelAnimationFrame(engineRef.current.animationId);
       cancelAnimationFrame(engineRef.current.visionAnimationId);
+      cancelAnimationFrame(engineRef.current.micAnimationId);
       stopCameraStream();
+      stopMicStream();
     };
   }, []);
 
-  // Re-attach predictWebcam loop reference when callback updates
   useEffect(() => {
-    if (cameraReady) {
+    if (cameraReady && controlMode !== 'voice') {
       cancelAnimationFrame(engineRef.current.visionAnimationId);
       engineRef.current.visionAnimationId = requestAnimationFrame(predictWebcam);
     }
-  }, [cameraReady, predictWebcam]);
+  }, [cameraReady, controlMode, predictWebcam]);
 
-  const trackingMessage = !cameraReady
-    ? 'Camera off · Enable camera or tap Jump'
-    : trackingQuality === 'full'
-      ? 'Full body tracked · Jump or squat'
-      : trackingQuality === 'upper'
-        ? 'Upper body tracked · Step back for legs'
-        : 'Step into frame so your shoulders are visible';
+  useEffect(() => {
+    if (micReady && controlMode === 'voice') {
+      cancelAnimationFrame(engineRef.current.micAnimationId);
+      engineRef.current.micAnimationId = requestAnimationFrame(runMicLoop);
+    }
+  }, [micReady, controlMode, runMicLoop]);
+
+  const activeModeMeta = CONTROL_MODES.find((m) => m.id === controlMode)!;
+  const isSensorReady = controlMode === 'voice' ? micReady : cameraReady;
+
+  const trackingMessage =
+    controlMode === 'voice'
+      ? micReady
+        ? 'Mic active · Clap, snap, or speak sharply to jump'
+        : 'Mic standby · Enable microphone or tap Jump'
+      : !cameraReady
+        ? 'Camera off · Enable camera or tap Jump'
+        : controlMode === 'pinch'
+          ? trackingQuality === 'hand'
+            ? 'Hand locked · Pinch thumb & index to jump'
+            : 'Hold your hand in view of the camera'
+          : trackingQuality === 'full'
+            ? 'Full body locked · Ready'
+            : trackingQuality === 'upper'
+              ? 'Upper body locked · Ready'
+              : 'Step into frame so your shoulders are visible';
 
   return (
     <div
@@ -1527,10 +2014,41 @@ const DinoGame: React.FC = () => {
     >
       {/* PRIMARY GAME STAGE COLUMN */}
       <section className="flex flex-col gap-3 sm:gap-4 min-w-0">
+        {/* JUMP MODE SELECTOR */}
+        <div className="bg-white border border-stone-200 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-xs font-semibold text-stone-700 whitespace-nowrap">
+              Jump Control Mode
+            </span>
+            <span className="text-[11px] text-stone-500 truncate">
+              {activeModeMeta.label}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-stone-100 rounded-xl overflow-x-auto">
+            {CONTROL_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => handleModeChange(m.id)}
+                className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                  controlMode === m.id
+                    ? 'bg-white text-stone-900 shadow-sm'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] sm:text-xs text-stone-500 px-1 leading-snug">
+            {activeModeMeta.hint}
+          </p>
+        </div>
+
+        {/* GAME CANVAS */}
         <div
           ref={stageWrapperRef}
           onClick={(e) => {
-            // Allow tapping directly on canvas during gameplay to jump (ignore clicks on overlay buttons)
             if ((e.target as HTMLElement).closest('button, a')) return;
             if (gameRunning) {
               SoundSynth.init();
@@ -1541,7 +2059,7 @@ const DinoGame: React.FC = () => {
         >
           <canvas ref={canvasRef} className="block w-full h-full" />
 
-          {/* MUTE BUTTON (>=44px mobile touch target) */}
+          {/* MUTE BUTTON */}
           <button
             type="button"
             onClick={() => setIsMuted(!isMuted)}
@@ -1584,26 +2102,28 @@ const DinoGame: React.FC = () => {
           {/* START / SETUP OVERLAY */}
           {!gameRunning && !canRestart && !hasStarted && (
             <div className="absolute inset-0 bg-white/85 backdrop-blur-[2px] flex flex-col items-center justify-center z-10 p-4 text-center">
-              {isLoading ? (
+              {isLoading || handModelLoading ? (
                 <div className="flex flex-col items-center gap-3">
                   <div className="w-8 h-8 border-4 border-stone-200 border-t-stone-700 rounded-full animate-spin" />
                   <p className="font-press-start text-[11px] sm:text-xs text-stone-700">
-                    Loading Body AI...
+                    {handModelLoading ? 'Loading Hand AI...' : 'Loading Tracking AI...'}
                   </p>
                 </div>
               ) : (
                 <div className="flex flex-col items-center gap-3 max-w-sm">
-                  {!cameraReady && !modelError && (
+                  {!isSensorReady && !modelError && (
                     <button
                       type="button"
-                      onClick={() => enableCam(facingMode)}
+                      onClick={() =>
+                        controlMode === 'voice' ? enableMic() : enableCam(facingMode)
+                      }
                       className="min-h-[48px] px-5 py-3 bg-stone-900 text-white font-press-start text-xs sm:text-sm rounded-xl hover:bg-amber-500 hover:text-stone-950 active:scale-[0.98] transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
                     >
-                      ENABLE CAMERA
+                      {controlMode === 'voice' ? 'ENABLE MIC' : 'ENABLE CAMERA'}
                     </button>
                   )}
 
-                  {cameraReady ? (
+                  {isSensorReady ? (
                     <>
                       <button
                         type="button"
@@ -1613,7 +2133,7 @@ const DinoGame: React.FC = () => {
                         START GAME
                       </button>
                       <p className="text-xs sm:text-sm font-medium text-stone-600">
-                        Jump in real life, tap Jump, or press Space to start
+                        {activeModeMeta.label} ready · Trigger jump or press Space
                       </p>
                     </>
                   ) : (
@@ -1626,9 +2146,9 @@ const DinoGame: React.FC = () => {
                     </button>
                   )}
 
-                  {(cameraError || modelError) && (
+                  {(sensorError || modelError) && (
                     <p className="text-xs text-red-600 font-medium leading-relaxed px-2">
-                      {cameraError || modelError}
+                      {sensorError || modelError}
                     </p>
                   )}
                 </div>
@@ -1654,13 +2174,15 @@ const DinoGame: React.FC = () => {
                 {canRestart ? 'PLAY AGAIN' : 'READY...'}
               </button>
               <p className="mt-2.5 text-[11px] sm:text-xs text-stone-200">
-                {canRestart ? 'Jump in real life or press Space to restart' : 'Hold steady...'}
+                {canRestart
+                  ? `Trigger ${activeModeMeta.label} or press Space to restart`
+                  : 'Hold steady...'}
               </p>
             </div>
           )}
         </div>
 
-        {/* MOBILE & TOUCH ERGONOMIC CONTROLS (Always accessible in thumb zone) */}
+        {/* MOBILE & TOUCH ERGONOMIC CONTROLS */}
         <div className="grid grid-cols-[1fr_auto] gap-3">
           <button
             type="button"
@@ -1702,20 +2224,26 @@ const DinoGame: React.FC = () => {
               onClick={() => setShowVision(!showVision)}
               className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-200 bg-stone-50 text-stone-800 hover:bg-stone-100 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
-              {showVision ? 'Hide Body Cam' : 'Show Body Cam'}
+              {showVision
+                ? controlMode === 'voice'
+                  ? 'Hide Mic Meter'
+                  : 'Hide Tracker'
+                : controlMode === 'voice'
+                  ? 'Show Mic Meter'
+                  : 'Show Tracker'}
             </button>
 
-            {!cameraReady && !isLoading && !modelError && (
+            {!isSensorReady && !isLoading && !modelError && (
               <button
                 type="button"
-                onClick={() => enableCam(facingMode)}
+                onClick={() => (controlMode === 'voice' ? enableMic() : enableCam(facingMode))}
                 className="min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl bg-amber-400 text-stone-950 hover:bg-amber-300 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
-                Enable Camera
+                {controlMode === 'voice' ? 'Enable Mic' : 'Enable Camera'}
               </button>
             )}
 
-            {cameraReady && (
+            {cameraReady && controlMode !== 'voice' && (
               <button
                 type="button"
                 onClick={handleFlipCamera}
@@ -1726,7 +2254,6 @@ const DinoGame: React.FC = () => {
             )}
           </div>
 
-          {/* JUMP SENSITIVITY SEGMENTED CONTROL */}
           <div className="flex items-center gap-2">
             <span className="text-xs text-stone-500 font-medium whitespace-nowrap">
               Sensitivity
@@ -1753,103 +2280,153 @@ const DinoGame: React.FC = () => {
         {/* CLEAN UNBOXED STATUS & SHORTCUTS METADATA */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-stone-500">
           <span>{trackingMessage}</span>
-          <span>Space / ↑ Jump · ↓ Duck · Squat in cam to duck</span>
+          <span>Space / ↑ Jump · ↓ Duck</span>
         </div>
       </section>
 
-      {/* BODY POSE & SKELETON TRACKER PANEL */}
+      {/* SENSOR / POSE TRACKER PANEL */}
       <aside className={`${showVision ? 'flex' : 'hidden'} flex-col gap-3 w-full`}>
         <div className="bg-white border border-stone-200 rounded-2xl p-3 shadow-sm flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="text-xs font-semibold text-stone-800 whitespace-nowrap">
-              Body Pose Tracker
+              {controlMode === 'voice'
+                ? 'Sound Trigger Meter'
+                : controlMode === 'pinch'
+                  ? 'Hand Pinch Tracker'
+                  : 'Body Pose Tracker'}
             </span>
             <span className="text-xs text-stone-500 whitespace-nowrap">
               {jumpActive
                 ? 'Jump Detected'
                 : duckActive
-                  ? 'Squat / Duck'
-                  : trackingQuality === 'full'
-                    ? 'Full Body'
-                    : trackingQuality === 'upper'
-                      ? 'Upper Body'
-                      : cameraReady
-                        ? 'Searching...'
-                        : 'Standby'}
+                  ? 'Ducking'
+                  : trackingQuality === 'hand'
+                    ? 'Hand Locked'
+                    : trackingQuality === 'full'
+                      ? 'Full Body'
+                      : trackingQuality === 'upper'
+                        ? 'Upper Body'
+                        : trackingQuality === 'mic'
+                          ? 'Mic Live'
+                          : isSensorReady
+                            ? 'Searching...'
+                            : 'Standby'}
             </span>
           </div>
 
-          {/* Aspect-ratio-matched container ensures 1:1 alignment between video and body skeleton */}
-          <div
-            className={`relative w-full max-w-[380px] mx-auto lg:max-w-none bg-stone-950 rounded-xl overflow-hidden border border-stone-200 ${
-              videoAspect < 0.9
-                ? 'aspect-[3/4]'
-                : videoAspect > 1.5
-                  ? 'aspect-video'
-                  : 'aspect-[4/3]'
-            }`}
-          >
-            <video
-              ref={videoRef}
-              autoPlay
-              muted
-              playsInline
-              className={`w-full h-full object-contain ${
-                facingMode === 'user' ? 'scale-x-[-1]' : ''
-              }`}
-            />
-            <canvas
-              ref={outputCanvasRef}
-              className={`absolute inset-0 w-full h-full object-contain pointer-events-none ${
-                facingMode === 'user' ? 'scale-x-[-1]' : ''
-              }`}
-            />
-
-            {!cameraReady && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-stone-900/90 text-stone-200">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  className="w-10 h-10 mb-2 text-stone-400"
-                >
-                  <path d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                </svg>
-                <p className="text-xs font-medium text-stone-200 mb-1">
-                  Full-Body Jump Detection
-                </p>
-                <p className="text-[11px] text-stone-400 max-w-[220px]">
-                  Prop your device upright, enable camera, and step back so your body fits in frame.
-                </p>
-              </div>
-            )}
-
-            {/* Jump / Squat Visual Cue Bar */}
-            {cameraReady && (
-              <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-black/55 backdrop-blur-sm text-[11px] text-white font-medium pointer-events-none">
-                <span>
-                  {trackingQuality === 'full'
-                    ? 'Full body locked'
-                    : trackingQuality === 'upper'
-                      ? 'Shoulders locked'
-                      : 'No pose in frame'}
-                </span>
-                <span
-                  className={
-                    jumpActive
-                      ? 'text-emerald-400 font-semibold'
-                      : duckActive
-                        ? 'text-sky-400 font-semibold'
-                        : 'text-stone-300'
-                  }
-                >
-                  {jumpActive ? 'JUMP' : duckActive ? 'DUCK' : 'READY'}
+          {controlMode === 'voice' ? (
+            <div className="w-full rounded-xl bg-stone-950 border border-stone-200 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between text-xs text-stone-300">
+                <span>Input Level</span>
+                <span className={jumpActive ? 'text-emerald-400 font-semibold' : 'text-stone-400'}>
+                  {jumpActive ? 'JUMP!' : micReady ? 'Listening' : 'Mic Off'}
                 </span>
               </div>
-            )}
-          </div>
+              <svg
+                viewBox="0 0 100 12"
+                preserveAspectRatio="none"
+                className="w-full h-3.5 rounded-full overflow-hidden"
+                aria-label="Microphone input level"
+              >
+                <rect x="0" y="0" width="100" height="12" rx="6" fill="#292524" />
+                <rect
+                  x="0"
+                  y="0"
+                  width={Math.max(0, Math.min(100, Math.round(micLevel * 100)))}
+                  height="12"
+                  rx="6"
+                  fill={jumpActive ? '#34d399' : '#fbbf24'}
+                />
+              </svg>
+              {!micReady ? (
+                <button
+                  type="button"
+                  onClick={enableMic}
+                  className="min-h-[44px] w-full rounded-xl bg-amber-400 text-stone-950 text-xs font-semibold hover:bg-amber-300 transition-colors"
+                >
+                  Enable Microphone
+                </button>
+              ) : (
+                <p className="text-[11px] text-stone-400 leading-relaxed">
+                  Clap your hands, snap your fingers, tap your desk, or say &ldquo;Jump!&rdquo; to leap.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div
+              className={`relative w-full max-w-[380px] mx-auto lg:max-w-none bg-stone-950 rounded-xl overflow-hidden border border-stone-200 ${
+                videoAspect < 0.9
+                  ? 'aspect-[3/4]'
+                  : videoAspect > 1.5
+                    ? 'aspect-video'
+                    : 'aspect-[4/3]'
+              }`}
+            >
+              <video
+                ref={videoRef}
+                autoPlay
+                muted
+                playsInline
+                className={`w-full h-full object-contain ${
+                  facingMode === 'user' ? 'scale-x-[-1]' : ''
+                }`}
+              />
+              <canvas
+                ref={outputCanvasRef}
+                className={`absolute inset-0 w-full h-full object-contain pointer-events-none ${
+                  facingMode === 'user' ? 'scale-x-[-1]' : ''
+                }`}
+              />
+
+              {!cameraReady && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-stone-900/90 text-stone-200">
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    className="w-10 h-10 mb-2 text-stone-400"
+                  >
+                    <path d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                  </svg>
+                  <p className="text-xs font-medium text-stone-200 mb-1">
+                    {activeModeMeta.label}
+                  </p>
+                  <p className="text-[11px] text-stone-400 max-w-[240px]">
+                    {activeModeMeta.hint}
+                  </p>
+                </div>
+              )}
+
+              {cameraReady && (
+                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-black/55 backdrop-blur-sm text-[11px] text-white font-medium pointer-events-none">
+                  <span>
+                    {trackingQuality === 'hand'
+                      ? 'Hand tracked'
+                      : trackingQuality === 'full'
+                        ? 'Full body locked'
+                        : trackingQuality === 'upper'
+                          ? 'Upper body locked'
+                          : controlMode === 'pinch'
+                            ? 'Show hand in frame'
+                            : 'No pose in frame'}
+                  </span>
+                  <span
+                    className={
+                      jumpActive
+                        ? 'text-emerald-400 font-semibold'
+                        : duckActive
+                          ? 'text-sky-400 font-semibold'
+                          : 'text-stone-300'
+                    }
+                  >
+                    {jumpActive ? 'JUMP' : duckActive ? 'DUCK' : 'READY'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           <p className="text-[11px] text-stone-500 leading-relaxed px-1">
             Powered by{' '}
@@ -1859,9 +2436,9 @@ const DinoGame: React.FC = () => {
               rel="noopener noreferrer"
               className="text-stone-700 underline underline-offset-2 hover:text-amber-600"
             >
-              MediaPipe Pose Landmarker
+              MediaPipe Vision
             </a>
-            . Video runs locally on your device and is never uploaded.
+            . All camera and mic processing runs locally on your device.
           </p>
         </div>
       </aside>
