@@ -47,3 +47,20 @@ npm run preview
 ## Privacy
 
 All camera frames and MediaPipe pose/hand inference run locally in your browser. No video or landmark data is recorded or uploaded.
+
+
+## Deploy to GitHub Pages
+
+This project is configured to build as a static Vite site under the repository path:
+
+`https://mahmudnibir.github.io/JumpWithDIno/`
+
+The GitHub Actions workflow in `.github/workflows/deploy.yml` builds the app and publishes the `dist` folder whenever changes reach the `main` branch.
+
+To enable it once in the repository:
+
+1. Open **Settings → Pages**.
+2. Under **Build and deployment**, select **GitHub Actions**.
+3. Merge the deployment workflow into `main`. Future pushes to `main` will publish automatically.
+
+Camera access requires a secure context, so use the HTTPS GitHub Pages URL. Camera frames and MediaPipe inference remain local to the browser.
