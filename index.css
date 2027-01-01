@@ -1,15 +1,53 @@
+:root {
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
 html,
-body {
-  min-height: 100dvh;
+body,
+#root {
+  min-height: 100%;
   margin: 0;
-  padding: 0;
+}
+
+html {
+  min-height: 100dvh;
+  background: #070b14;
   overscroll-behavior-y: contain;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Hide scrollbars cleanly while keeping scroll functional */
+body {
+  min-height: 100dvh;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 3px;
+}
+
+/* Keep scroll functional without visual scrollbar noise. */
 ::-webkit-scrollbar {
-  width: 0px;
-  height: 0px;
+  width: 0;
+  height: 0;
   background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
