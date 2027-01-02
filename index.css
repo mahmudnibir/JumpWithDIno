@@ -4,6 +4,11 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  --arcade-bg: #070b14;
+  --arcade-panel: #101827;
+  --arcade-border: rgba(148, 163, 184, 0.14);
+  --arcade-cyan: #55d6e8;
+  --arcade-amber: #ffc66d;
 }
 
 html,
@@ -15,23 +20,79 @@ body,
 
 html {
   min-height: 100dvh;
-  background: #070b14;
+  background: var(--arcade-bg);
   overscroll-behavior-y: contain;
   -webkit-tap-highlight-color: transparent;
 }
 
 body {
   min-height: 100dvh;
+  background:
+    radial-gradient(ellipse at 50% -18%, rgba(34, 211, 238, 0.10), transparent 48%),
+    radial-gradient(ellipse at 100% 70%, rgba(167, 139, 250, 0.045), transparent 34%),
+    var(--arcade-bg);
+}
+
+/* Keep decorative texture behind the app without intercepting input. */
+.arcade-shell {
+  isolation: isolate;
+}
+
+.arcade-shell::before {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  opacity: 0.16;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.055) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: linear-gradient(to bottom, black, transparent 78%);
 }
 
 button {
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 140ms ease,
+    filter 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+button:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+
+button:not(:disabled):active {
+  transform: translateY(1px) scale(0.985);
+}
+
+button:disabled {
+  cursor: not-allowed;
 }
 
 button:focus-visible,
 [role="button"]:focus-visible {
-  outline: 2px solid #22d3ee;
+  outline: 2px solid var(--arcade-cyan);
   outline-offset: 3px;
+}
+
+canvas {
+  display: block;
+  max-width: 100%;
+}
+
+img {
+  image-rendering: auto;
+}
+
+::selection {
+  color: #07111b;
+  background: rgba(85, 214, 232, 0.78);
 }
 
 /* Keep scroll functional without visual scrollbar noise. */
@@ -39,6 +100,12 @@ button:focus-visible,
   width: 0;
   height: 0;
   background: transparent;
+}
+
+@media (hover: none) {
+  button:not(:disabled):hover {
+    filter: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
