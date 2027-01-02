@@ -3,9 +3,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig(() => ({
-  // GitHub Pages serves this project from /JumpWithDIno/, while local dev
-  // continues to use the root path.
-  base: process.env.GITHUB_ACTIONS ? '/JumpWithDIno/' : '/',
+  // Vercel serves this Vite app from the domain root.
+  base: '/',
   server: {
     port: 3000,
     host: '0.0.0.0',
