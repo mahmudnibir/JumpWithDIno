@@ -7,7 +7,7 @@ const App: React.FC = () => {
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
         <div className="absolute -top-64 left-1/2 h-[34rem] w-[52rem] -translate-x-1/2 rounded-full bg-cyan-400/[0.07] blur-[110px]" />
         <div className="absolute -right-48 top-[38%] h-80 w-80 rounded-full bg-amber-400/[0.035] blur-[100px]" />
-        <div className="absolute inset-0 opacity-[0.13] [background-image:linear-gradient(rgba(148,163,184,.12)_1px,transparent_1px),linear-gradient(90deg,rgba(148,163,184,.12)_1px,transparent 1px)] [background-size:52px_52px] [mask-image:linear-gradient(to_bottom,black,transparent_75%)]" />
+        <div className="absolute inset-0 opacity-[0.13] [background-image:linear-gradient(rgba(148,163,184,.12)_1px,transparent_1px),linear-gradient(90deg,rgba(148,163,184,.12)_1px,transparent_1px)] [background-size:52px_52px] [mask-image:linear-gradient(to_bottom,black,transparent_75%)]" />
       </div>
 
       <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#070b14]/85 backdrop-blur-xl">
